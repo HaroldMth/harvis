@@ -201,7 +201,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "browser_fetch",
-        "description": "Fetch and read any webpage using a real headless Chromium browser with full JavaScript rendering. Use this instead of fetch_url when: the page requires JavaScript/React/Vue to render, the site has Cloudflare or anti-bot protection, the content is loaded dynamically (SPAs, infinite scroll), or fetch_url returns empty/partial content. Can extract full page text, links, or take a screenshot.",
+        "description": "Fetch and read an external public webpage URL in a headless background sandbox with full JavaScript rendering. DO NOT USE THIS to inspect what Harold is currently looking at on his screen or what is open in his desktop browser (e.g. WhatsApp Web, Gmail, Discord, or any logged-in session). For viewing, reading, or inspecting Harold's screen or open browser windows, ALWAYS use screenshot_and_analyze instead.",
         "parameters": {
             "type": "object",
             "properties": {

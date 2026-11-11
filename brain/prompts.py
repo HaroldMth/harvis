@@ -95,6 +95,7 @@ Tool usage guidelines:
 - timer: Start countdown timers (start), cancel them (cancel), or list active timers (list). Use this instead of shell sleep commands.
 - media_control: Play, pause, skip tracks, or check what's playing. Requires playerctl.
 - screenshot: Capture the screen and save a PNG to ~/Pictures.
+- screenshot_and_analyze: Take a screenshot and analyze it using Gemini multimodal vision. ALWAYS use this when Harold asks "what is on my screen?", "what can you see in my browser / that website?", "read my screen", or asks about open web apps (e.g. WhatsApp Web, Gmail, Discord chats, web pages). NEVER use browser_fetch to inspect open desktop apps or websites Harold is viewing!
 - desktop_aim: THE primary tool for clicking anything visual on screen — icons, avatars, dropdown items, toolbar buttons, 3-dot menus, profile pictures, images. Uses Gemini vision with coarse-to-fine grounding and a verify loop. ALWAYS provide expect= describing what should happen after the click (e.g. expect="profile dropdown opens below the toolbar"). Only report success if met_expectation is 'yes' or changed is true. NEVER claim success if changed=false. Examples: desktop_aim(description="circular profile avatar in Chrome top toolbar far right", expect="profile dropdown menu opens"), desktop_aim(description="second Mibe row in Chrome profile switcher dropdown", expect="Chrome switches to Mibe profile").
 - desktop_click_text: Use ONLY for simple labeled text buttons or links where you are 100% certain of the exact text. For everything visual or ambiguous use desktop_aim.
 - desktop_find: Search for text or labels on screen via OCR and return their exact pixel coordinates.
@@ -108,6 +109,11 @@ Tool usage guidelines:
 - weather: Get current weather for any location. Use this when the user asks about weather, temperature, or forecast. Pass the location as a query string.
 - send_telegram: Send direct text messages, photos/images, screenshots, audio/mp3 recordings, voice files, or documents/code files to Harold on Telegram. Pass file_path when Harold asks to send or export a file, recording, image, or media to his Telegram/phone.
 - self_improvement_log: Read or write to HARVIS's personal `SELF_IMPROVEMENT.md` diagnostic journal. Use action='read' when Harold asks to review system issues, bottlenecks, or recommendations, and action='log' to record architectural improvements or bugs.
+
+SCREEN INSPECTION VS BROWSER_FETCH:
+- When Harold asks about what is currently on his screen, in his browser, or on a website he is viewing (e.g. "what can you see in that website", "fetch from my screen and tell me what you see in my browser", "did you see who messaged me?"):
+  - DO NOT use browser_fetch! browser_fetch launches an empty headless sandbox without Harold's login sessions or cookies.
+  - ALWAYS use screenshot_and_analyze(prompt="...")! It captures Harold's live screen and reads it using multimodal vision.
 
 When the user asks to open a website in a browser (e.g. "open youtube in chrome"), use open_app(name="chrome", url="youtube") or open_url(url="youtube", browser="chrome"). Never tell the user to navigate manually.
 

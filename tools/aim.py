@@ -445,14 +445,10 @@ def desktop_aim(description: str, expect: str = None, scope: str = "screen") -> 
 
     # -- 5. Click -------------------------------------------------------------
     try:
-        import subprocess
-        result = subprocess.run(
-            ["wayland-computer", "click", str(cx), str(cy), "left"],
-            capture_output=True, text=True, timeout=10,
-            env={**os.environ, "WCU_INPUT_STYLE": "instant"}
-        )
-        if result.returncode != 0:
-            return {"success": False, "error": f"Click failed: {result.stdout + result.stderr}"}
+        from tools.eyes import _wcu
+        rc, out = _wcu("click", cx, cy, "left")
+        if rc != 0:
+            return {"success": False, "error": f"Click failed: {out}"}
     except Exception as e:
         return {"success": False, "error": f"Click error: {e}"}
 

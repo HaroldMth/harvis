@@ -5,7 +5,7 @@ import base64
 import logging
 import requests
 from typing import Optional, Dict, Any
-from config import OMNIROUTE_API_KEY
+from config import OMNIROUTE_API_KEY, GEMINI_API_KEY
 
 logger = logging.getLogger("harvis.vision")
 
@@ -20,21 +20,43 @@ def encode_image_to_base64(image_path: str) -> Optional[str]:
         return None
 
 
+def _call_gemini_vision(base64_image: str, mime_type: str, prompt: str) -> Optional[str]:
+    """Analyze an image using Gemini Vision."""
+    if not GEMINI_API_KEY:
+        return None
+    models = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": mime_type, "data": base64_image}}
+            ]
+        }]
+    }
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        try:
+            r = requests.post(url, json=payload, timeout=25)
+            if r.status_code == 200:
+                data = r.json()
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            logger.warning(f"Gemini vision call to {model} failed: {e}")
+    return None
+
+
 def analyze_image(image_path: str, prompt: str = "Describe this image in detail.", model: str = "auto/vision:pro") -> Dict[str, Any]:
     """
-    Analyze an image using OmniRoute vision models.
+    Analyze an image using vision models (Gemini Vision primary, OmniRoute fallback).
     
     Args:
         image_path: Path to the image file
         prompt: Text prompt to guide the analysis
-        model: OmniRoute model to use for vision analysis
+        model: OmniRoute model to use for fallback
     
     Returns:
         Dict with success status and analysis results
     """
-    if not OMNIROUTE_API_KEY:
-        return {"success": False, "error": "OmniRoute API key not configured"}
-    
     if not os.path.exists(image_path):
         return {"success": False, "error": f"Image file not found: {image_path}"}
     
@@ -53,55 +75,58 @@ def analyze_image(image_path: str, prompt: str = "Describe this image in detail.
         '.webp': 'image/webp'
     }
     mime_type = mime_types.get(ext, 'image/png')
+
+    # Priority 1: Gemini Vision (direct, reliable, no local port needed)
+    if GEMINI_API_KEY:
+        try:
+            content = _call_gemini_vision(base64_image, mime_type, prompt)
+            if content:
+                return {
+                    "success": True,
+                    "analysis": content,
+                    "output": content,
+                    "model_used": "gemini-3.5-flash-lite",
+                    "image_path": image_path
+                }
+        except Exception as e:
+            logger.warning(f"Direct Gemini vision failed, trying OmniRoute: {e}")
     
-    # Prepare request to OmniRoute
-    url = "http://localhost:20128/v1/chat/completions"
-    
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": prompt
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{mime_type};base64,{base64_image}"
-                        }
-                    }
-                ]
-            }
-        ],
-        "max_tokens": 1000
-    }
-    
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {OMNIROUTE_API_KEY}"
-    }
-    
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        if response.status_code != 200:
-            return {"success": False, "error": f"OmniRoute API failed: {response.status_code} - {response.text}"}
-        
-        result = response.json()
-        content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
-        
-        return {
-            "success": True,
-            "analysis": content,
-            "model_used": model,
-            "image_path": image_path
+    # Priority 2: OmniRoute (if configured and running)
+    if OMNIROUTE_API_KEY:
+        url = "http://localhost:20128/v1/chat/completions"
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{base64_image}"}}
+                    ]
+                }
+            ],
+            "max_tokens": 1000
         }
-        
-    except Exception as e:
-        logger.error(f"Vision analysis failed: {e}")
-        return {"success": False, "error": str(e)}
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {OMNIROUTE_API_KEY}"
+        }
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=20)
+            if response.status_code == 200:
+                result = response.json()
+                content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
+                return {
+                    "success": True,
+                    "analysis": content,
+                    "output": content,
+                    "model_used": model,
+                    "image_path": image_path
+                }
+        except Exception as e:
+            logger.error(f"OmniRoute vision failed: {e}")
+
+    return {"success": False, "error": "No vision provider succeeded (Gemini Vision and OmniRoute unavailable)"}
 
 
 def collaborative_vision_analysis(image_path: str, user_question: str) -> Dict[str, Any]:
@@ -191,13 +216,14 @@ def screenshot_and_analyze(prompt: str = "Analyze this screenshot", copy_to_clip
     if not screenshot_result["success"]:
         return screenshot_result
     
-    screenshot_path = screenshot_result.get("output")
+    screenshot_path = screenshot_result.get("path")  # HARVIS_GEO_PATCH
     
     # Analyze the screenshot
     analysis_result = analyze_image(screenshot_path, prompt)
     
     if analysis_result["success"]:
         analysis_result["screenshot_path"] = screenshot_path
+        analysis_result["output"] = analysis_result.get("analysis", "")
         return analysis_result
     else:
         return {
