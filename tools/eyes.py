@@ -710,7 +710,8 @@ def desktop_click_text(text: str, nth: int = None, button: str = "left", clicks:
 desktop_find = desktop_locate_text
 
 
-def desktop_click_icon(description: str, button: str = "left", clicks: int = 1) -> dict:
+def desktop_click_icon(description: str, button: str = "left", clicks: int = 1,
+                       region: str = None) -> dict:
     """
     Visually locate any GUI element (icon, avatar, button without text, logo, etc.) by
     natural-language description and click its center.
@@ -721,6 +722,16 @@ def desktop_click_icon(description: str, button: str = "left", clicks: int = 1) 
     Use this for: profile avatars, download arrows, hamburger menus, 3-dot menus,
     search icons, play/pause buttons, app icons, or any unlabelled visual element.
     NEVER use desktop_click with invented coordinates — always use this tool instead.
+
+    Args:
+        description: Natural-language description of the icon, as specific as possible.
+                     Include location hints, e.g. "circular profile avatar in the Chrome
+                     top toolbar far right edge, at the very top of the screen".
+        button:      Mouse button (left/right/middle).
+        clicks:      1 = single click, 2 = double click.
+        region:      Optional crop hint to reduce ambiguity: "top", "top-right", "top-left",
+                     "bottom", "toolbar" (top 10% of screen), or "WxH+X+Y" pixel rect.
+                     Use when the icon might be confused with similar elements elsewhere.
     """
     if not description or not isinstance(description, str):
         return {"success": False, "error": "description is required."}
@@ -731,6 +742,59 @@ def desktop_click_icon(description: str, button: str = "left", clicks: int = 1) 
         path, screen, _ = _capture(TMP_ICON_SNAP)
     except Exception as e:
         return {"success": False, "error": f"Screenshot failed: {e}"}
+
+    # -- 1b. Optional region crop (reduces false-positives for small icons) --------
+    crop_offset_x, crop_offset_y = 0, 0  # pixel offset of crop within full screen
+    if region:
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                iw, ih = im.size
+                sw, sh = screen.width, screen.height
+                scale_x, scale_y = iw / sw, ih / sh
+
+                # named region presets (logical px → image px)
+                _r = region.strip().lower()
+                if _r in ("top", "toolbar"):
+                    # top 10% of the screen — catches browser/app toolbars
+                    box_px = (0, 0, iw, int(ih * 0.10))
+                elif _r == "top-right":
+                    box_px = (int(iw * 0.6), 0, iw, int(ih * 0.15))
+                elif _r == "top-left":
+                    box_px = (0, 0, int(iw * 0.4), int(ih * 0.15))
+                elif _r == "bottom":
+                    box_px = (0, int(ih * 0.85), iw, ih)
+                else:
+                    # WxH+X+Y format in logical pixels
+                    import re as _re
+                    m = _re.match(r"(\d+)x(\d+)\+(\d+)\+(\d+)", _r)
+                    if m:
+                        rw, rh, rx, ry = [int(v) for v in m.groups()]
+                        box_px = (int(rx * scale_x), int(ry * scale_y),
+                                  int((rx + rw) * scale_x), int((ry + rh) * scale_y))
+                        crop_offset_x, crop_offset_y = rx, ry
+                    else:
+                        box_px = None
+
+                if box_px:
+                    # save crop back to same temp path
+                    cropped = im.crop(box_px)
+                    cropped.save(path)
+                    # track logical offset for coordinate remapping
+                    if _r in ("top", "toolbar"):
+                        crop_offset_x, crop_offset_y = 0, 0
+                    elif _r == "top-right":
+                        crop_offset_x = int(sw * 0.6)
+                        crop_offset_y = 0
+                    elif _r == "top-left":
+                        crop_offset_x, crop_offset_y = 0, 0
+                    elif _r == "bottom":
+                        crop_offset_x = 0
+                        crop_offset_y = int(sh * 0.85)
+                    # WxH+X+Y already set crop_offset above
+        except Exception as crop_err:
+            logger.warning(f"desktop_click_icon region crop failed ({crop_err}), using full screenshot.")
+            crop_offset_x, crop_offset_y = 0, 0
 
     # -- 2. Encode to base64 -------------------------------------------------------
     try:
@@ -799,8 +863,30 @@ def desktop_click_icon(description: str, button: str = "left", clicks: int = 1) 
         # -- 4. Scale [ymin, xmin, ymax, xmax] (0–1000) → screen pixels -----------
         ymin, xmin, ymax, xmax = [float(v) for v in box]
         sw, sh = screen.width, screen.height
-        cx = int(round((xmin + xmax) / 2.0 / 1000.0 * sw))
-        cy = int(round((ymin + ymax) / 2.0 / 1000.0 * sh))
+
+        # If a region crop was applied, Gemini's coords are relative to crop dims.
+        # Scale to crop size, then add the logical crop offset back.
+        if region and (crop_offset_x or crop_offset_y):
+            _r = region.strip().lower()
+            if _r in ("top", "toolbar"):
+                crop_w, crop_h = sw, sh * 0.10
+            elif _r == "top-right":
+                crop_w, crop_h = sw * 0.4, sh * 0.15
+                crop_offset_x = int(sw * 0.6)
+            elif _r == "top-left":
+                crop_w, crop_h = sw * 0.4, sh * 0.15
+            elif _r == "bottom":
+                crop_w, crop_h = sw, sh * 0.15
+                crop_offset_y = int(sh * 0.85)
+            else:
+                import re as _re2
+                m2 = _re2.match(r"(\d+)x(\d+)\+(\d+)\+(\d+)", _r)
+                crop_w, crop_h = (float(m2.group(1)), float(m2.group(2))) if m2 else (sw, sh)
+            cx = int(round((xmin + xmax) / 2.0 / 1000.0 * crop_w)) + crop_offset_x
+            cy = int(round((ymin + ymax) / 2.0 / 1000.0 * crop_h)) + crop_offset_y
+        else:
+            cx = int(round((xmin + xmax) / 2.0 / 1000.0 * sw))
+            cy = int(round((ymin + ymax) / 2.0 / 1000.0 * sh))
 
         logger.info(f"desktop_click_icon: '{description}' grounded to ({cx},{cy}) box={box}")
 

@@ -810,7 +810,11 @@ _GEO_SCHEMA = [
             "Use this for: profile avatars, download arrows, hamburger menus, 3-dot menus, "
             "search/close/settings icons, app logos, play/pause buttons, or ANY graphical element "
             "without readable text. "
-            "NEVER invent raw (x, y) coordinates — if desktop_click_text fails, use this."
+            "NEVER invent raw (x, y) coordinates — if desktop_click_text fails, use this. "
+            "IMPORTANT: use the 'region' parameter to narrow the search area and avoid false-positives. "
+            "For example, Chrome toolbar icons are always in region='top-right'. "
+            "Profile avatars, window controls, and browser toolbar buttons: region='top-right'. "
+            "Taskbar/dock icons at the bottom: region='bottom'."
         ),
         "parameters": {
             "type": "object",
@@ -818,9 +822,10 @@ _GEO_SCHEMA = [
                 "description": {
                     "type": "string",
                     "description": (
-                        "Natural-language description of the icon to find, e.g. "
-                        "'profile avatar next to the download button', "
-                        "'three-dot menu in the top-right corner', "
+                        "Natural-language description of the icon to find, as specific as possible. "
+                        "Include location hints, e.g. "
+                        "'circular profile avatar in Chrome top toolbar far right', "
+                        "'three-dot menu in top-right corner of Chrome', "
                         "'magnifying glass search icon in the toolbar'."
                     )
                 },
@@ -832,6 +837,17 @@ _GEO_SCHEMA = [
                 "clicks": {
                     "type": "integer",
                     "description": "1 = single click, 2 = double click (default 1)"
+                },
+                "region": {
+                    "type": "string",
+                    "description": (
+                        "Optional crop region to reduce false-positives. "
+                        "Use 'top-right' for browser toolbar icons (profile, extensions, menu), "
+                        "'top' or 'toolbar' for the full top toolbar strip, "
+                        "'bottom' for taskbar/dock icons, "
+                        "or 'WxH+X+Y' for a custom pixel region. "
+                        "ALWAYS set this for small toolbar icons to avoid matching similar icons in page content."
+                    )
                 },
             },
             "required": ["description"],
