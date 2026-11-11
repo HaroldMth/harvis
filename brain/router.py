@@ -18,6 +18,8 @@ from brain.providers import (
     call_groq,
     call_mistral,
     call_gemini,
+    call_dl_sol,
+    call_dl_luna,
     call_omegatech_secret,
     call_omegatech,
     call_pollinations,
@@ -29,9 +31,11 @@ from brain.modes import get_fallback_chain, get_engine
 from config import GROQ_API_KEY
 import requests
 
-# Deep reasoning chain (frontier intelligence: Pollinations Codex / Astra / Sol -> Gemini -> Groq -> Mistral -> Fallbacks)
+# Deep reasoning chain (frontier intelligence: Sol -> Gemini -> Luna -> Fallbacks)
 DEEP_PROVIDERS = [
+    {"name": "dl_sol",             "func": call_dl_sol},
     {"name": "gemini",             "func": call_gemini},
+    {"name": "dl_luna",            "func": call_dl_luna},
     {"name": "pollinations_codex", "func": call_pollinations_codex},
     {"name": "pollinations_astra", "func": call_pollinations_astra},
     {"name": "pollinations_sol",   "func": call_pollinations_sol},

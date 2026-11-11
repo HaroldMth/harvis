@@ -12,7 +12,8 @@ from config import (
     MISTRAL_API_KEY,
     COHERE_API_KEY,
     OMNIROUTE_API_KEY,
-    OPUS_PROXY_API_KEY
+    OPUS_PROXY_API_KEY,
+    DIRECTIONALLY_LOCAL_API_KEY
 )
 from tools.registry import get_all_tools_schema
 from brain.prompts import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
@@ -495,6 +496,57 @@ def call_pollinations(history, system_prompt=None, stream_callback=None, enable_
         raise RuntimeError(f"Pollinations credit balance exhausted: {text}")
     res["routed_model"] = model
     return res
+
+
+def call_directionally_local(history, system_prompt=None, stream_callback=None, enable_tools=True,
+                             extra_tools=None, model="gpt-6.1-sol", **kwargs):
+    """Calls Directionally Local endpoint with GPT-6.1 Sol / GPT-6 Luna."""
+    from config import DIRECTIONALLY_LOCAL_API_KEY
+    key = DIRECTIONALLY_LOCAL_API_KEY
+    if not key:
+        # Retry dynamically from config.json if updated
+        from config import _get_dl_api_key
+        key = _get_dl_api_key()
+    if not key:
+        raise ValueError("Directionally Local API key is not configured.")
+
+    url = "https://free.directionallylocal.com/v1/chat/completions"
+    messages = map_history_to_openai(history, system_prompt or DEFAULT_SYSTEM_PROMPT)
+
+    payload = {
+        "model": model,
+        "messages": messages,
+    }
+
+    if enable_tools:
+        available_tools = get_openai_tools()
+        if extra_tools:
+            available_tools = available_tools + [
+                {"type": "function", "function": t} for t in extra_tools
+            ]
+        if available_tools:
+            payload["tools"] = available_tools
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {key}"
+    }
+
+    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+    res["routed_model"] = model
+    return res
+
+
+def call_dl_sol(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
+    """Primary reasoning call to GPT-6.1 Sol."""
+    return call_directionally_local(history, system_prompt=system_prompt, stream_callback=stream_callback,
+                                    enable_tools=enable_tools, extra_tools=extra_tools, model="gpt-6.1-sol", **kwargs)
+
+
+def call_dl_luna(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
+    """Primary agentic call to GPT-6 Luna."""
+    return call_directionally_local(history, system_prompt=system_prompt, stream_callback=stream_callback,
+                                    enable_tools=enable_tools, extra_tools=extra_tools, model="gpt-6-luna", **kwargs)
 
 
 def call_pollinations_codex(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
