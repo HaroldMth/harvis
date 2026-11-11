@@ -861,7 +861,7 @@ try:
     _GEO_SCHEMA += [
         {
             "name": "screenshot_and_analyze",
-            "description": "Take a screenshot and have a vision model describe it. Use when AT-SPI and OCR cannot make sense of the screen. Do NOT derive click coordinates from this; use desktop_locate_text.",
+            "description": "Take a screenshot and have a vision model describe it. Use when AT-SPI and OCR cannot make sense of the screen. Do NOT derive click coordinates from this; use desktop_aim instead.",
             "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}},
         },
         {
@@ -876,6 +876,68 @@ try:
     ]
 except Exception as _geo_e:  # noqa: BLE001
     logger.warning("vision tools not registered: %s", _geo_e)
+
+# --- desktop_aim: unified coarse-to-fine vision click with verify loop -------
+try:
+    from tools.aim import desktop_aim
+    TOOL_DISPATCH["desktop_aim"] = desktop_aim
+    _GEO_SCHEMA += [
+        {
+            "name": "desktop_aim",
+            "description": (
+                "THE primary tool for clicking anything on screen — icons, avatars, buttons, "
+                "dropdown items, menu entries, or any visible element. "
+                "Uses Gemini vision with a coarse-to-fine grounding pipeline: "
+                "it locates the area, zooms in, confirms the target, clicks it, "
+                "then verifies the screen actually changed. "
+                "Returns {clicked_at, changed, met_expectation} so you CANNOT falsely "
+                "claim success — only report success if met_expectation is 'yes' or changed is true. "
+                "Use desktop_click_text for simple labeled text buttons when you are 100% sure of the text. "
+                "Use desktop_aim for EVERYTHING else: icons, avatars, images, dropdowns, "
+                "toolbar buttons, 3-dot menus, profile pictures, download arrows, etc. "
+                "NEVER invent raw (x, y) coordinates."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "description": {
+                        "type": "string",
+                        "description": (
+                            "Specific natural-language description of what to click. "
+                            "Include position context. Examples: "
+                            "'circular profile avatar in the Chrome top toolbar, far right edge', "
+                            "'second Mibe row in the Chrome profile switcher dropdown list', "
+                            "'three-dot menu button at top-right of the Chrome browser window', "
+                            "'close button (X) of the KDE notification popup'."
+                        ),
+                    },
+                    "expect": {
+                        "type": "string",
+                        "description": (
+                            "What you expect to happen after clicking. "
+                            "Used to verify success. "
+                            "Examples: 'a profile dropdown menu opens below the toolbar', "
+                            "'the Mibe profile is selected and Chrome switches profiles', "
+                            "'the notification disappears'. "
+                            "Always provide this — it is what prevents false success reports."
+                        ),
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": (
+                            "'screen' (default) = search the whole screen. "
+                            "'window' = restrict to the active window. "
+                            "'WxH+X+Y' = restrict to a custom pixel region."
+                        ),
+                    },
+                },
+                "required": ["description"],
+            },
+        },
+    ]
+    logger.info("desktop_aim registered")
+except Exception as _aim_e:
+    logger.warning("desktop_aim not registered: %s", _aim_e)
 
 _geo_names = {_s["name"] for _s in _GEO_SCHEMA}
 TOOLS_SCHEMA[:] = [_s for _s in TOOLS_SCHEMA if _s["name"] not in _geo_names] + _GEO_SCHEMA
