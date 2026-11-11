@@ -720,7 +720,7 @@ TOOL_DISPATCH.update(CODE_TOOLS_DISPATCH)
 # HARVIS_GEO_PATCH: precision desktop tools + vision registration
 from tools.eyes import (
     desktop_click, desktop_screen_info, desktop_locate_text, desktop_click_text,
-    desktop_find, desktop_focus, desktop_scroll, desktop_move
+    desktop_find, desktop_focus, desktop_scroll, desktop_move, desktop_click_icon
 )
 
 TOOL_DISPATCH.update({
@@ -732,6 +732,7 @@ TOOL_DISPATCH.update({
     "desktop_focus": desktop_focus,
     "desktop_scroll": desktop_scroll,
     "desktop_move": desktop_move,
+    "desktop_click_icon": desktop_click_icon,
 })
 
 _GEO_SCHEMA = [
@@ -799,6 +800,42 @@ _GEO_SCHEMA = [
             },
             "required": ["dy"]
         }
+    },
+    {
+        "name": "desktop_click_icon",
+        "description": (
+            "Visually locate any GUI element by natural-language description and click it. "
+            "Uses Gemini vision grounding (the same AI model HARVIS talks to) to find the element "
+            "in a screenshot and return pixel-exact coordinates. "
+            "Use this for: profile avatars, download arrows, hamburger menus, 3-dot menus, "
+            "search/close/settings icons, app logos, play/pause buttons, or ANY graphical element "
+            "without readable text. "
+            "NEVER invent raw (x, y) coordinates — if desktop_click_text fails, use this."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "description": (
+                        "Natural-language description of the icon to find, e.g. "
+                        "'profile avatar next to the download button', "
+                        "'three-dot menu in the top-right corner', "
+                        "'magnifying glass search icon in the toolbar'."
+                    )
+                },
+                "button": {
+                    "type": "string",
+                    "enum": ["left", "right", "middle"],
+                    "description": "Mouse button to use (default left)"
+                },
+                "clicks": {
+                    "type": "integer",
+                    "description": "1 = single click, 2 = double click (default 1)"
+                },
+            },
+            "required": ["description"],
+        },
     },
 ]
 

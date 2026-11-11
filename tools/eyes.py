@@ -708,4 +708,120 @@ def desktop_click_text(text: str, nth: int = None, button: str = "left", clicks:
 
 # Alias desktop_find to desktop_locate_text for clean agent discovery
 desktop_find = desktop_locate_text
+
+
+def desktop_click_icon(description: str, button: str = "left", clicks: int = 1) -> dict:
+    """
+    Visually locate any GUI element (icon, avatar, button without text, logo, etc.) by
+    natural-language description and click its center.
+
+    Uses Gemini vision grounding (the same model HARVIS talks to) to find the element
+    in a silent screenshot.  Returns the coordinates it clicked so the caller can verify.
+
+    Use this for: profile avatars, download arrows, hamburger menus, 3-dot menus,
+    search icons, play/pause buttons, app icons, or any unlabelled visual element.
+    NEVER use desktop_click with invented coordinates — always use this tool instead.
+    """
+    if not description or not isinstance(description, str):
+        return {"success": False, "error": "description is required."}
+
+    # -- 1. Grab a fresh screenshot -----------------------------------------------
+    TMP_ICON_SNAP = "/tmp/harvis_icon_aim.png"
+    try:
+        path, screen, _ = _capture(TMP_ICON_SNAP)
+    except Exception as e:
+        return {"success": False, "error": f"Screenshot failed: {e}"}
+
+    # -- 2. Encode to base64 -------------------------------------------------------
+    try:
+        import base64
+        with open(path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+    except Exception as e:
+        return {"success": False, "error": f"Could not read screenshot: {e}"}
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    # -- 3. Ask Gemini Vision to ground the element --------------------------------
+    try:
+        import json as _json
+        import requests as _req
+        from config import GEMINI_API_KEY
+
+        if not GEMINI_API_KEY:
+            return {"success": False, "error": "GEMINI_API_KEY not configured — cannot do visual grounding."}
+
+        prompt = (
+            f"You are a precise GUI element locator.\n"
+            f"Find the element described as: '{description}'.\n"
+            f"Return ONLY a valid JSON object with its bounding box in normalized "
+            f"[ymin, xmin, ymax, xmax] coordinates from 0 to 1000:\n"
+            f'{{\"box_2d\": [ymin, xmin, ymax, xmax]}}'
+        )
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/png", "data": b64}},
+                ]
+            }],
+            "generationConfig": {"response_mime_type": "application/json"},
+        }
+
+        models = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+        last_err = None
+        box = None
+        for model in models:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={GEMINI_API_KEY}"
+            )
+            try:
+                r = _req.post(url, json=payload, timeout=20)
+                if r.status_code != 200:
+                    last_err = f"{model} returned HTTP {r.status_code}: {r.text[:200]}"
+                    continue
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                raw = _json.loads(text)
+                # accept {"box_2d": [...]} or just [...]
+                box = raw["box_2d"] if isinstance(raw, dict) else raw
+                break
+            except Exception as e:
+                last_err = str(e)
+                continue
+
+        if box is None:
+            return {"success": False, "error": f"Gemini grounding failed: {last_err}"}
+
+        # -- 4. Scale [ymin, xmin, ymax, xmax] (0–1000) → screen pixels -----------
+        ymin, xmin, ymax, xmax = [float(v) for v in box]
+        sw, sh = screen.width, screen.height
+        cx = int(round((xmin + xmax) / 2.0 / 1000.0 * sw))
+        cy = int(round((ymin + ymax) / 2.0 / 1000.0 * sh))
+
+        logger.info(f"desktop_click_icon: '{description}' grounded to ({cx},{cy}) box={box}")
+
+    except Exception as e:
+        return {"success": False, "error": f"Grounding error: {e}"}
+
+    # -- 5. Click it ---------------------------------------------------------------
+    button = (button or "left").strip().lower()
+    btn_arg = "double" if clicks == 2 else button
+    rc, out = _wcu("click", cx, cy, btn_arg)
+    if rc != 0:
+        return {"success": False, "error": f"Click at ({cx},{cy}) failed: {out}"}
+
+    return {
+        "success": True,
+        "output": (
+            f"Clicked '{description}' at ({cx}, {cy}) with {button} button. "
+            f"(Gemini grounding box={box})"
+        ),
+    }
+
+
+# Alias desktop_find to desktop_locate_text for clean agent discovery
 # ===== HARVIS_GEO_PATCH_END =====

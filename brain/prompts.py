@@ -96,10 +96,11 @@ Tool usage guidelines:
 - media_control: Play, pause, skip tracks, or check what's playing. Requires playerctl.
 - screenshot: Capture the screen and save a PNG to ~/Pictures.
 - desktop_click_text: Find visible text, buttons, contact names, or menu items on screen via OCR and click the exact center of its bounding box directly (e.g. text="Joker", text="Send", text="New tab"). ALWAYS PREFER THIS for clicking on desktop apps, browsers, WhatsApp, Discord, or web apps!
+- desktop_click_icon: Visually locate ANY graphical GUI element (icon, avatar, logo, arrow, 3-dot menu, hamburger, search/settings/close button, etc.) by natural-language description and click it using Gemini vision grounding. Use this when desktop_click_text won't work because the target has no readable text. Example: desktop_click_icon(description="profile avatar next to the download button"). NEVER invent raw (x, y) coordinates when an element has no text — use this tool instead.
 - desktop_find: Search for text or labels on screen via OCR and return their exact pixel coordinates.
 - desktop_focus: Focus an application window by title substring (e.g. window="Chrome", window="WhatsApp").
 - desktop_click_element: Click a UI element by name in the active window via AT-SPI or physical extents.
-- desktop_click: Click absolute coordinates (x, y) via native Wayland portal.
+- desktop_click: Click absolute coordinates (x, y) via native Wayland portal. ONLY use this if you have pixel-exact coordinates from desktop_find or desktop_click_icon — NEVER guess coordinates.
 - desktop_type: Type text (including Unicode) into the focused window/field via native Wayland portal.
 - desktop_press_keys: Send key combinations on Wayland (e.g. 'enter', 'Return', 'ctrl+alt+t', 'ctrl+shift+tab', 'esc').
 - desktop_scroll: Scroll vertically (e.g. dy=5 for down, dy=-5 for up).
