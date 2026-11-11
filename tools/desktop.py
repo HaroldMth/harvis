@@ -467,10 +467,10 @@ def screenshot(path: str = None, copy_to_clipboard: bool = False):
             if result.returncode == 0 and os.path.exists(path):
                 output = f"Screenshot saved to {path}"
                 if copy_to_clipboard:
-                    clip_result = clipboard(action="write", content=path)
+                    clip_result = clipboard(action="write", image_path=path)
                     if clip_result["success"]:
-                        output += " (path copied to clipboard)"
-                return {"success": True, "output": output}
+                        output += " (actual image copied to clipboard)"
+                return {"success": True, "output": output, "path": path}  # HARVIS_GEO_PATCH
             err = result.stderr.strip() or result.stdout.strip() or "Screenshot failed."
             errors.append(f"{cmd[0]}: {err}")
 
@@ -495,8 +495,36 @@ def notify(title: str, message: str = ""):
         return {"success": False, "error": str(e)}
 
 
-def clipboard(action: str, content: str = None):
+def clipboard(action: str, content: str = None, image_path: str = None):
+    """
+    Read from or write to the system clipboard.
+    Supports both text and raw image binary data (PNG, JPEG, WebP) on Wayland/X11.
+    """
     if action == "read":
+        # Check if clipboard has an image first (on Wayland)
+        if shutil.which("wl-paste"):
+            try:
+                types_res = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=5)
+                types = types_res.stdout.splitlines() if types_res.returncode == 0 else []
+                for img_type in ("image/png", "image/jpeg", "image/webp"):
+                    if img_type in types:
+                        # Extract image to temp file so user or tools can use it
+                        tmp_out = f"/tmp/clipboard_pasted.{img_type.split('/')[-1]}"
+                        p = subprocess.run(["wl-paste", "--type", img_type], capture_output=True, timeout=5)
+                        if p.returncode == 0 and len(p.stdout) > 0:
+                            with open(tmp_out, "wb") as f:
+                                f.write(p.stdout)
+                            return {
+                                "success": True,
+                                "type": "image",
+                                "mime": img_type,
+                                "image_path": tmp_out,
+                                "output": f"(Clipboard contains an image [{img_type}], saved to {tmp_out})"
+                            }
+            except Exception as e:
+                logger.warning(f"Error checking clipboard image types: {e}")
+
+        # Fallback to reading text
         for cmd in (["wl-paste"], ["xclip", "-selection", "clipboard", "-o"]):
             if shutil.which(cmd[0]):
                 try:
@@ -512,8 +540,36 @@ def clipboard(action: str, content: str = None):
         return {"success": False, "error": "No clipboard tool available (need wl-paste or xclip)."}
 
     if action == "write":
+        # Check if caller wants to copy an image file
+        target_img = image_path
+        if not target_img and content and any(content.strip().lower().endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            if os.path.isfile(content.strip()):
+                target_img = content.strip()
+
+        if target_img:
+            if not os.path.isfile(target_img):
+                return {"success": False, "error": f"Image file not found: {target_img}"}
+            ext = os.path.splitext(target_img)[1].lower()
+            mime = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else "image/png")
+            try:
+                with open(target_img, "rb") as f:
+                    img_bytes = f.read()
+
+                if shutil.which("wl-copy"):
+                    r = subprocess.run(["wl-copy", "--type", mime], input=img_bytes, timeout=5)
+                    if r.returncode == 0:
+                        return {"success": True, "output": f"Copied image '{os.path.basename(target_img)}' ({len(img_bytes)} bytes) to clipboard."}
+                elif shutil.which("xclip"):
+                    r = subprocess.run(["xclip", "-selection", "clipboard", "-t", mime], input=img_bytes, timeout=5)
+                    if r.returncode == 0:
+                        return {"success": True, "output": f"Copied image '{os.path.basename(target_img)}' to clipboard via xclip."}
+                return {"success": False, "error": "No clipboard tool available for image copy (need wl-copy or xclip)."}
+            except Exception as e:
+                return {"success": False, "error": f"Failed to copy image to clipboard: {e}"}
+
+        # Regular text copy
         if content is None:
-            return {"success": False, "error": "Content is required for clipboard write."}
+            return {"success": False, "error": "Content or image_path is required for clipboard write."}
         if shutil.which("wl-copy"):
             try:
                 result = subprocess.run(

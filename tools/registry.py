@@ -265,7 +265,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "clipboard",
-        "description": "Read from or write to the system clipboard",
+        "description": "Read from or write to the system clipboard (supports text and actual image binaries)",
         "parameters": {
             "type": "object",
             "properties": {
@@ -276,7 +276,11 @@ TOOLS_SCHEMA = [
                 },
                 "content": {
                     "type": "string",
-                    "description": "Text to copy (required for write action)"
+                    "description": "Text to copy (for write action). If content is a file path to an image, the image itself will be copied to clipboard."
+                },
+                "image_path": {
+                    "type": "string",
+                    "description": "File path of an image to copy into the clipboard as raw image/png or image/jpeg, allowing direct Ctrl+V pasting into Telegram, Discord, WhatsApp, or image editors."
                 }
             },
             "required": ["action"]
