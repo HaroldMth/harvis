@@ -23,6 +23,7 @@ import hashlib
 import os
 import re
 import subprocess
+import threading
 from collections import deque
 
 from brain import settings
@@ -526,9 +527,14 @@ class HarnessRunner:
             work = [(n, a) for n, a in calls if n != FINISH_TOOL["name"]]
 
             if work:
+                command_cancel_events = {}
                 for i, (n, a) in enumerate(work):
-                    await emit({"type": "acting", "step": step, "call_id": f"{step}.{i}", "tool_name": n,
-                                "tool_args": a, "plan": self.task_mgr.read_plan()})
+                    call_id = f"{step}.{i}"
+                    if n == "shell_exec":
+                        command_cancel_events[call_id] = threading.Event()
+                    await emit({"type": "acting", "step": step, "call_id": call_id, "tool_name": n,
+                                "tool_args": a, "cancel_event": command_cancel_events.get(call_id),
+                                "plan": self.task_mgr.read_plan()})
 
                 # Snapshot the working tree before the first change, then at most every 5 steps.
                 if snap_dir and any(_is_mutating(n, a) for n, a in work) and step - last_snap_step >= 5:
@@ -544,6 +550,12 @@ class HarnessRunner:
                     if name != "shell_exec":
                         return None
                     last = [0.0]
+                    command_cancel = command_cancel_events.get(f"{step}.{i}")
+
+                    class _CancelToken:
+                        def is_set(self):
+                            return bool((cancel_event and cancel_event.is_set()) or
+                                        (command_cancel and command_cancel.is_set()))
 
                     def on_output(text):                       # called from the tool's worker thread
                         now = time.monotonic()
@@ -553,7 +565,7 @@ class HarnessRunner:
                         loop.call_soon_threadsafe(lambda: loop.create_task(emit(
                             {"type": "output", "step": step, "call_id": f"{step}.{i}",
                              "tool_name": name, "text": text})))
-                    return {"on_output": on_output, "cancel_event": cancel_event}
+                    return {"on_output": on_output, "cancel_event": _CancelToken()}
 
                 results = await _execute_batch(work, self.task_mgr, snap_dir, hooks_for)
 
@@ -623,6 +635,8 @@ class HarnessRunner:
                         facts.append(f"batch of {len(work)} calls")
                     if not ok:
                         facts.append("ACTION FAILED: Inspect the error/stderr above. Do NOT surrender or say you couldn't complete it. Try an alternative tool, search/find commands, or different paths to resolve Harold's goal.")
+                    if tool_res.get("cancelled"):
+                        facts.append("Harold stopped this command. The cancellation result is shown above; acknowledge it and decide whether to continue with another approach.")
                     if tool_res.get("timed_out"):
                         facts.append("command did not exit on its own and was killed")
                     if settings.REPEAT_NOTICE and repeats >= settings.REPEAT_NOTICE:

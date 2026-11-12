@@ -501,12 +501,8 @@ def call_pollinations(history, system_prompt=None, stream_callback=None, enable_
 def call_directionally_local(history, system_prompt=None, stream_callback=None, enable_tools=True,
                              extra_tools=None, model="gpt-6.1-sol", **kwargs):
     """Calls Directionally Local endpoint with GPT-6.1 Sol / GPT-6 Luna."""
-    from config import DIRECTIONALLY_LOCAL_API_KEY
-    key = DIRECTIONALLY_LOCAL_API_KEY
-    if not key:
-        # Retry dynamically from config.json if updated
-        from config import _get_dl_api_key
-        key = _get_dl_api_key()
+    from config import _get_dl_api_key
+    key = _get_dl_api_key()
     if not key:
         raise ValueError("Directionally Local API key is not configured.")
 
@@ -532,7 +528,23 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
         "Authorization": f"Bearer {key}"
     }
 
-    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+    try:
+        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+    except Exception as e:
+        err_msg = str(e)
+        if "401" in err_msg or "invalid_token" in err_msg:
+            # Force refresh token and retry once
+            new_key = _get_dl_api_key(force_refresh=True)
+            if new_key and new_key != key:
+                headers["Authorization"] = f"Bearer {new_key}"
+                res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+            else:
+                raise
+        elif "basic_limit" in err_msg or "402" in err_msg:
+            raise RuntimeError(f"Directionally Local free weekly Basic allowance reached ($1 cap). Type /request in dl or use /provider.")
+        else:
+            raise
+
     res["routed_model"] = model
     return res
 
@@ -691,31 +703,75 @@ def call_openai_compatible(url, headers, payload, stream_callback=None, timeout=
     }
 
 
-def call_groq(history, system_prompt=None, stream_callback=None):
+def call_groq_120b(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
+    """Frontier open model (OpenAI GPT-OSS 120B) via ultra-fast Groq LPU (~0.8s latency)."""
     if not GROQ_API_KEY:
         raise ValueError("Groq API key is not configured.")
         
     url = "https://api.groq.com/openai/v1/chat/completions"
     messages = map_history_to_openai(history, system_prompt)
     
-    # Send high-frequency core tools to keep total input tokens safely under Groq's 7,000 ITPM limit
-    # while allowing full HARVIS system prompt execution
-    core_tool_names = {"shell_exec", "file_op", "list_dir", "system_info", "open_app", "open_url", "web_search", "weather", "send_telegram"}
+    core_tool_names = {
+        "shell_exec", "file_op", "list_dir", "system_info", "open_app", "open_url",
+        "web_search", "weather", "send_telegram", "desktop_aim", "screenshot_and_analyze",
+        "volume_control", "battery_status", "clipboard"
+    }
     all_tools = get_openai_tools()
     focused_tools = [t for t in all_tools if t.get("function", {}).get("name") in core_tool_names]
+    if extra_tools:
+        focused_tools = focused_tools + [{"type": "function", "function": t} for t in extra_tools]
     
     payload = {
-        "model": "qwen/qwen3.8-27b",
+        "model": "openai/gpt-oss-120b",
         "messages": messages,
-        "tools": focused_tools or all_tools
+        "max_tokens": 800,
     }
+    if enable_tools and focused_tools:
+        payload["tools"] = focused_tools
     
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {GROQ_API_KEY}"
     }
     
-    return call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=20)
+    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=25)
+    res["routed_model"] = "openai/gpt-oss-120b"
+    return res
+
+
+def call_groq(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
+    if not GROQ_API_KEY:
+        raise ValueError("Groq API key is not configured.")
+        
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    messages = map_history_to_openai(history, system_prompt)
+    
+    core_tool_names = {
+        "shell_exec", "file_op", "list_dir", "system_info", "open_app", "open_url",
+        "web_search", "weather", "send_telegram", "desktop_aim", "screenshot_and_analyze",
+        "volume_control", "battery_status", "clipboard"
+    }
+    all_tools = get_openai_tools()
+    focused_tools = [t for t in all_tools if t.get("function", {}).get("name") in core_tool_names]
+    if extra_tools:
+        focused_tools = focused_tools + [{"type": "function", "function": t} for t in extra_tools]
+    
+    payload = {
+        "model": "qwen/qwen3.8-27b",
+        "messages": messages,
+        "max_tokens": 800,
+    }
+    if enable_tools and focused_tools:
+        payload["tools"] = focused_tools
+    
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {GROQ_API_KEY}"
+    }
+    
+    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=20)
+    res["routed_model"] = "qwen/qwen3.8-27b"
+    return res
 
 
 def call_openrouter(history, system_prompt=None, stream_callback=None):

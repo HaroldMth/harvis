@@ -15,6 +15,7 @@ logger = logging.getLogger("harvis.router")
 from brain.providers import (
     call_omniroute,
     call_opus_proxy,
+    call_groq_120b,
     call_groq,
     call_mistral,
     call_gemini,
@@ -31,15 +32,16 @@ from brain.modes import get_fallback_chain, get_engine
 from config import GROQ_API_KEY
 import requests
 
-# Deep reasoning chain (frontier intelligence: Sol -> Gemini -> Luna -> Fallbacks)
+# Provider chain (Groq 120B / Qwen -> Sol -> Gemini -> Fallbacks)
 DEEP_PROVIDERS = [
+    {"name": "groq_120b",          "func": call_groq_120b},
+    {"name": "groq",               "func": call_groq},
     {"name": "dl_sol",             "func": call_dl_sol},
     {"name": "gemini",             "func": call_gemini},
     {"name": "dl_luna",            "func": call_dl_luna},
     {"name": "pollinations_codex", "func": call_pollinations_codex},
     {"name": "pollinations_astra", "func": call_pollinations_astra},
     {"name": "pollinations_sol",   "func": call_pollinations_sol},
-    {"name": "groq",               "func": call_groq},
     {"name": "mistral",            "func": call_mistral},
     {"name": "opus_proxy",         "func": call_opus_proxy},
     {"name": "omniroute",          "func": call_omniroute},
@@ -273,8 +275,8 @@ def complete(history, system_prompt=None, mode="normal", stream_callback=None,
                     raise last_err
             else:
                 call_history = history
-                if name == "groq" and len(history) > 10:
-                    call_history = history[-10:]
+                if name in ("groq", "groq_120b") and len(history) > 6:
+                    call_history = history[-6:]
 
                 kw = {}
                 if extra_tools:
