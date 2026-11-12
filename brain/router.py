@@ -32,13 +32,13 @@ from brain.modes import get_fallback_chain, get_engine
 from config import GROQ_API_KEY
 import requests
 
-# Provider chain (Groq 120B / Qwen -> Sol -> Gemini -> Fallbacks)
+# Provider chain (GPT-6.1 Sol -> GPT-6 Luna -> Groq 120B / Qwen -> Fallbacks)
 DEEP_PROVIDERS = [
+    {"name": "dl_sol",             "func": call_dl_sol},
+    {"name": "dl_luna",            "func": call_dl_luna},
     {"name": "groq_120b",          "func": call_groq_120b},
     {"name": "groq",               "func": call_groq},
-    {"name": "dl_sol",             "func": call_dl_sol},
     {"name": "gemini",             "func": call_gemini},
-    {"name": "dl_luna",            "func": call_dl_luna},
     {"name": "pollinations_codex", "func": call_pollinations_codex},
     {"name": "pollinations_astra", "func": call_pollinations_astra},
     {"name": "pollinations_sol",   "func": call_pollinations_sol},
