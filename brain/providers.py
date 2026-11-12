@@ -500,10 +500,10 @@ def call_pollinations(history, system_prompt=None, stream_callback=None, enable_
 
 def call_directionally_local(history, system_prompt=None, stream_callback=None, enable_tools=True,
                              extra_tools=None, model="gpt-6.1-sol", **kwargs):
-    """Calls Directionally Local endpoint with GPT-6.1 Sol / GPT-6 Luna."""
-    from config import _get_dl_api_key
-    key = _get_dl_api_key()
-    if not key:
+    """Calls Directionally Local endpoint with multi-account pooling (GPT-6.1 Sol / GPT-6 Luna)."""
+    from config import get_dl_accounts
+    accounts = get_dl_accounts()
+    if not accounts:
         raise ValueError("Directionally Local API key is not configured.")
 
     url = "https://free.directionallylocal.com/v1/chat/completions"
@@ -523,30 +523,45 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
         if available_tools:
             payload["tools"] = available_tools
 
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {key}"
-    }
+    last_exc = None
+    for acc in accounts:
+        key = acc["apiKey"]
+        login = acc.get("login", "unknown")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}"
+        }
 
-    try:
-        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
-    except Exception as e:
-        err_msg = str(e)
-        if "401" in err_msg or "invalid_token" in err_msg:
-            # Force refresh token and retry once
-            new_key = _get_dl_api_key(force_refresh=True)
-            if new_key and new_key != key:
-                headers["Authorization"] = f"Bearer {new_key}"
-                res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+        try:
+            res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+            res["routed_model"] = model
+            res["account"] = login
+            return res
+        except Exception as e:
+            err_msg = str(e)
+            if "401" in err_msg or "invalid_token" in err_msg:
+                # Force refresh token and retry once for this account
+                refreshed_accs = get_dl_accounts(force_refresh=True)
+                matching = next((a for a in refreshed_accs if a.get("login") == login), None)
+                if matching and matching["apiKey"] != key:
+                    headers["Authorization"] = f"Bearer {matching['apiKey']}"
+                    try:
+                        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+                        res["routed_model"] = model
+                        res["account"] = login
+                        return res
+                    except Exception as retry_err:
+                        err_msg = str(retry_err)
+
+            if "basic_limit" in err_msg or "402" in err_msg:
+                logger.info(f"Directionally Local account '{login}' weekly quota reached. Failing over to next account...")
+                last_exc = e
+                continue
             else:
-                raise
-        elif "basic_limit" in err_msg or "402" in err_msg:
-            raise RuntimeError(f"Directionally Local free weekly Basic allowance reached ($1 cap). Type /request in dl or use /provider.")
-        else:
-            raise
+                last_exc = e
+                break
 
-    res["routed_model"] = model
-    return res
+    raise RuntimeError(f"All Directionally Local accounts exhausted: {last_exc}")
 
 
 def call_dl_sol(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
