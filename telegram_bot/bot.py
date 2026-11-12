@@ -437,6 +437,7 @@ async def edith_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 import threading
 
 ACTIVE_CANCELS: dict[int, threading.Event] = {}
+ACTIVE_COMMAND_CANCELS: dict[int, dict[str, threading.Event]] = {}
 
 # ─── Mode System ──────────────────────────────────────────────────────────────
 # Modes: "think" | "fast" | "normal"
@@ -948,6 +949,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     cancel_evt = threading.Event()
     ACTIVE_CANCELS[user.id] = cancel_evt
+    ACTIVE_COMMAND_CANCELS[user.id] = {}
     stop_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🛑 Stop Generation", callback_data=f"cancel_gen_{user.id}")]
     ])
@@ -981,6 +983,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         # ── streaming: worker thread -> loop thread, throttled ──
         stream_buffer = [""]
         last_push = [0.0]
+        command_bubbles = {}  # call_id -> live Telegram message for this individual command
 
         def push_stream(think_text, answer_text):          # runs on the loop thread
             view["think"], view["stream"] = think_text, answer_text
@@ -1013,20 +1016,57 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 stream_buffer[0] = ""
                 view.update(note="Thinking…", stream="", think="")
             elif kind == "acting":
-                status.start(ev["step"], ev["tool_name"], ev.get("tool_args") or {})
+                call_id = ev.get("call_id") or f"{ev['step']}.{len(status.steps)}"
+                args = ev.get("tool_args") or {}
+                status.start(ev["step"], ev["tool_name"], args, call_id=call_id)
                 status.set_plan(ev.get("plan"))
                 view.update(note="Working…", stream="", think="")
+                if ev["tool_name"] == "shell_exec":
+                    cmd = str(args.get("cmd") or args.get("command") or "")
+                    if ev.get("cancel_event") is not None:
+                        ACTIVE_COMMAND_CANCELS.setdefault(user.id, {})[call_id] = ev["cancel_event"]
+                    command_bubbles[call_id] = {
+                        "cmd": cmd, "cwd": args.get("cwd"), "started": time.monotonic(),
+                        "cancel_event": ev.get("cancel_event"), "call_id": call_id,
+                        "bubble": tio.LiveBubble(
+                            io, update.message,
+                            ui.render_command_bubble(cmd, 0, "", is_running=True, cwd=args.get("cwd")),
+                            InlineKeyboardMarkup([[InlineKeyboardButton(
+                                "🛑 Stop command", callback_data=f"stop_cmd_{user.id}_{call_id}")]])),
+                    }
+            elif kind == "output":
+                item = command_bubbles.get(ev.get("call_id"))
+                if item:
+                    item["bubble"].update(ui.render_command_bubble(
+                        item["cmd"], time.monotonic() - item["started"], ev.get("text") or "",
+                        is_running=True, cwd=item["cwd"]),
+                        InlineKeyboardMarkup([[InlineKeyboardButton(
+                            "🛑 Stop command", callback_data=f"stop_cmd_{user.id}_{item['call_id']}")]]))
             elif kind == "checked":
+                call_id = ev.get("call_id")
                 status.finish(ev["step"], bool(ev.get("success")), ev.get("tool_name", "?"),
-                              (ev.get("output") or "").strip())
+                              (ev.get("output") or "").strip(), ev.get("tool_args"), call_id=call_id)
                 status.set_plan(ev.get("plan"))
                 view["note"] = "Thinking…"
+                item = command_bubbles.get(call_id)
+                if item:
+                    output = re.sub(r"^\[stderr/error\]: ?", "", (ev.get("output") or "").strip(), flags=re.M)
+                    item["bubble"].update(ui.render_command_bubble(
+                        item["cmd"], time.monotonic() - item["started"], output,
+                        is_running=False, exit_code=ev.get("exit_code"), cwd=item["cwd"]),
+                        final=True)
             elif kind == "catchup":
                 status.set_plan(ev.get("plan"))
                 msg = (ev.get("text") or "").strip()
                 if msg:
                     first_line = msg.splitlines()[0][:90]
                     view.update(note=f"💬 {first_line}", stream="", think="")
+            elif kind == "model_switch":
+                note = ev.get("note") or f"Switched to {ev.get('to')}"
+                status.add_switch(note)
+                if ev.get("model"):
+                    status.set_model(ev.get("model"), ev.get("account"))
+                view.update(note=f"🔀 {note}", stream="", think="")
             refresh()
 
         async def ticker():
@@ -1072,6 +1112,15 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             set_harvis_busy(False)
 
         tick_task.cancel()
+        if result.get("model"):
+            status.set_model(result.get("model"), result.get("account"))
+        if result.get("model_switches"):
+            for s in result["model_switches"]:
+                status.add_switch(s)
+        # Ensure every command got its own message and its final edit has drained before teardown.
+        await asyncio.gather(*(item["bubble"].wait() for item in command_bubbles.values()),
+                             return_exceptions=True)
+        await io.drain()
         status_code = result.get("status")
         if status_code == "cancelled":
             final_text = "🛑 **Generation stopped by Harold.**"
@@ -1162,6 +1211,12 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             logger.error("Final answer could not be delivered as messages; sending as a file")
             await io.send_document(update.message, (final_text or "(empty)").encode("utf-8"),
                                    "harvis_answer.txt", "Your answer (message delivery failed)")
+        # Keep the final answer and its Step log button. Remove transient per-command bubbles
+        # only after the answer has been delivered, so the chat ends on HARVIS's response.
+        if command_bubbles:
+            messages = [await item["bubble"].wait() for item in command_bubbles.values()]
+            await asyncio.gather(*(io.delete(m) for m in messages if m is not None),
+                                 return_exceptions=True)
         await io.delete(status_msg)
 
     except Exception as e:
@@ -1177,6 +1232,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             tick_task.cancel()
         if ACTIVE_CANCELS.get(user.id) is cancel_evt:      # never clear a newer task's cancel event
             ACTIVE_CANCELS.pop(user.id, None)
+            ACTIVE_COMMAND_CANCELS.pop(user.id, None)
 
 
 # ─── Inline Button Handler ────────────────────────────────────────────────────
@@ -1185,6 +1241,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
 
     data = query.data
+    if data.startswith("stop_cmd_"):
+        try:
+            _, _, owner_id, call_id = data.split("_", 3)
+            owner_id = int(owner_id)
+        except (TypeError, ValueError):
+            await query.answer("Invalid command stop button.", show_alert=True)
+            return
+        if query.from_user.id != owner_id or not is_user_allowed(query.from_user.id, query.from_user.username):
+            await query.answer("This stop button belongs to another user.", show_alert=True)
+            return
+        event = ACTIVE_COMMAND_CANCELS.get(owner_id, {}).get(call_id)
+        if event is not None and not event.is_set():
+            event.set()
+            await query.answer("Stopping this command. HARVIS will see the result and continue.", show_alert=True)
+        else:
+            await query.answer("This command is no longer running.", show_alert=False)
+        return
+
     if data.startswith("kill_bg_"):
         pid_str = data.replace("kill_bg_", "")
         try:
@@ -1273,6 +1347,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data.startswith("cancel_gen_"):
         target_id = int(data.replace("cancel_gen_", ""))
+        if query.from_user.id != target_id or not is_user_allowed(query.from_user.id, query.from_user.username):
+            await query.answer("This stop button belongs to another user.", show_alert=True)
+            return
         cancel_evt = ACTIVE_CANCELS.get(target_id)
         if cancel_evt and not cancel_evt.is_set():
             cancel_evt.set()

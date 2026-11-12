@@ -524,6 +524,7 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
             payload["tools"] = available_tools
 
     last_exc = None
+    tried_accounts = []
     for acc in accounts:
         key = acc["apiKey"]
         login = acc.get("login", "unknown")
@@ -536,6 +537,8 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
             res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
             res["routed_model"] = model
             res["account"] = login
+            if tried_accounts:
+                res["account_switched"] = {"from": tried_accounts[-1]["login"], "to": login}
             return res
         except Exception as e:
             err_msg = str(e)
@@ -549,10 +552,13 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
                         res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
                         res["routed_model"] = model
                         res["account"] = login
+                        if tried_accounts:
+                            res["account_switched"] = {"from": tried_accounts[-1]["login"], "to": login}
                         return res
                     except Exception as retry_err:
                         err_msg = str(retry_err)
 
+            tried_accounts.append({"login": login, "error": err_msg})
             if "basic_limit" in err_msg or "402" in err_msg:
                 logger.info(f"Directionally Local account '{login}' weekly quota reached. Failing over to next account...")
                 last_exc = e

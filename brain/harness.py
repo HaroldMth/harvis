@@ -327,6 +327,9 @@ class HarnessRunner:
         self.persona = system_prompt
         self.history_prefix = list(history_prefix or [])
         self.task_mgr = TaskManager(self.task_id, session_id=self.session_id, user_id=self.user_id)
+        self.model_switches = []
+        self.last_model = None
+        self.last_account = None
 
     def _result(self, status, success, step, **extra):
         out = {
@@ -336,6 +339,9 @@ class HarnessRunner:
             "step": step,
             "plan": self.task_mgr.read_plan(),
             "trace": self.task_mgr.dir + "/trace.jsonl",
+            "model": getattr(self, "last_model", None),
+            "account": getattr(self, "last_account", None),
+            "model_switches": getattr(self, "model_switches", []),
         }
         out.update(extra)
         return out
@@ -488,6 +494,33 @@ class HarnessRunner:
                     return self._result("cancelled", False, step, message="Task cancelled by user.")
                 return self._result("provider_error", False, step,
                                     message="All engine providers failed during harness execution.")
+
+            model_name = response.get("model") or response.get("routed_model") or response.get("provider")
+            acct = response.get("account")
+            self.last_model = model_name
+            self.last_account = acct
+
+            sw_list = response.get("switched_from")
+            acct_sw = response.get("account_switched")
+            if sw_list or acct_sw:
+                desc_parts = []
+                if sw_list:
+                    from_p = ", ".join(s["provider"] for s in sw_list)
+                    desc_parts.append(f"Switched model: {from_p} ➔ {model_name}")
+                if acct_sw:
+                    desc_parts.append(f"Switched account: {acct_sw['from']} ➔ {acct_sw['to']}")
+                switch_note = " · ".join(desc_parts)
+                self.model_switches.append(switch_note)
+                await emit({
+                    "type": "model_switch",
+                    "step": step,
+                    "switched_from": sw_list,
+                    "to": model_name,
+                    "account_switched": acct_sw,
+                    "note": switch_note,
+                    "model": model_name,
+                    "account": acct
+                })
 
             # Plain text, no tool call. If the agent only narrated ("I'm on it") while its own task file
             # still has unchecked items, push it on - but only a couple of times in a row, never when it

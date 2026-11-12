@@ -490,14 +490,18 @@ def _short(name: str, args: dict) -> str:
 
 
 _CHECK = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*)$", re.M)
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]|\r")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]")
 
 
 def clean_ansi(text: str) -> str:
-    """Strip ANSI escape sequences and carriage returns from terminal output."""
+    """Terminal output -> plain text: strip escape sequences and apply carriage returns the way a
+    terminal would (a progress bar rewriting its line shows only its final state)."""
     if not text:
         return ""
-    return _ANSI_RE.sub("", text)
+    text = _ANSI_RE.sub("", text).replace("\r\n", "\n")
+    if "\r" in text:
+        text = "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
+    return text.replace("\x00", "")
 
 
 def render_progress_bar(done: int, total: int, width: int = 10) -> str:
@@ -510,6 +514,31 @@ def render_progress_bar(done: int, total: int, width: int = 10) -> str:
     return f"[{'█' * filled}{'░' * empty}] {int(pct * 100)}%"
 
 
+def checklist_lines(plan_text: str, final: bool = False, max_pending: int = 6, max_items: int = 14):
+    """The agent's own task.md checklist as bubble lines. Live: completed items fold into one line
+    (once there are more than 3) and the current item is bold. Final: every item, ticked or not."""
+    items = [(m in "xX", re.sub(r"[*_`]", "", t).strip()) for m, t in _CHECK.findall(plan_text or "")]
+    total, done = len(items), sum(1 for d, _ in items if d)
+    lines = []
+    if final:
+        for d, t in items[:max_items]:
+            lines.append(("[x] " if d else "[ ] ") + esc(trunc(t, 64)))
+        if total > max_items:
+            lines.append(f"<i>+{total - max_items} more</i>")
+        return lines, done, total
+    completed = [t for d, t in items if d]
+    if len(completed) > 3:
+        lines.append(f"[x] <i>{len(completed)} completed</i>")
+    else:
+        lines += [f"[x] {esc(trunc(t, 64))}" for t in completed]
+    pending = [t for d, t in items if not d]
+    for k, t in enumerate(pending[:max_pending]):
+        lines.append(f"[⏳] <b>{esc(trunc(t, 64))}</b>" if k == 0 else f"[ ] <i>{esc(trunc(t, 64))}</i>")
+    if len(pending) > max_pending:
+        lines.append(f"<i>+{len(pending) - max_pending} more</i>")
+    return lines, done, total
+
+
 class Status:
     def __init__(self, label: str, emoji: str):
         self.label, self.emoji = label, emoji
@@ -518,16 +547,31 @@ class Status:
         self.log = []
         self.plan_done = self.plan_total = 0
         self.plan_next = ""
+        self.plan_text = ""
+        self.model = ""
+        self.account = ""
+        self.switches = []
+
+    def add_switch(self, note: str):
+        if note and note not in self.switches:
+            self.switches.append(note)
+
+    def set_model(self, model: str, account: str = None):
+        if model:
+            self.model = model
+        if account:
+            self.account = account
 
     def elapsed(self) -> float:
         return time.time() - self.t0
 
-    def start(self, step, name, args=None):
-        self.steps.append({"step": step, "name": name, "args": args or {}, "icon": "⏳",
+    def start(self, step, name, args=None, call_id=None):
+        self.steps.append({"step": step, "call_id": call_id, "name": name, "args": args or {}, "icon": "⏳",
                            "label": _short(name, args), "t0": time.time()})
 
-    def finish(self, step, ok, name, out="", args=None):
-        entry = next((e for e in self.steps if e["step"] == step and e["name"] == name and e["icon"] == "⏳"), None)
+    def finish(self, step, ok, name, out="", args=None, call_id=None):
+        entry = next((e for e in self.steps if e["step"] == step and e["name"] == name
+                      and e["icon"] == "⏳" and (call_id is None or e.get("call_id") == call_id)), None)
         secs = 0.0
         if entry:
             entry["icon"] = "✅" if ok else "❌"
@@ -543,6 +587,7 @@ class Status:
         items = _CHECK.findall(plan_text)
         if not items:
             return
+        self.plan_text = plan_text
         self.plan_total = len(items)
         self.plan_done = sum(1 for m, _ in items if m in "xX")
         nxt = next((t for m, t in items if m == " "), "")
@@ -554,19 +599,66 @@ class Status:
         return f"{self.emoji} <b>{esc(self.label)}</b> · ⏱ {fmt_elapsed(self.elapsed())}{tools}"
 
     def render(self, note: str = "Working…") -> str:
-        items = self.steps[-6:]
-        hidden = len(self.steps) - len(items)
-        tl = "\n".join(f"{e['icon']} <code>{esc(e['label'])}</code>" for e in items)
-        more = f"<i>+{hidden} earlier steps</i>\n" if hidden > 0 else ""
-        plan = ""
+        """The task bubble: header, progress bar, the agent's checklist, what is running now.
+        (Each command has its own bubble; without a plan the last few steps are listed here.)"""
+        running = next((e for e in reversed(self.steps) if e["icon"] == "⏳"), None)
+        parts = [self.header(), ""]
         if self.plan_total:
-            bar = render_progress_bar(self.plan_done, self.plan_total)
-            plan = f"📋 {bar} (<b>{self.plan_done}/{self.plan_total}</b>)"
-            if self.plan_next:
-                plan += f"\n⏳ <b>Next:</b> <code>{esc(trunc(self.plan_next, 60))}</code>"
-            plan += "\n\n"
-        body = f"{more}{tl}\n\n" if tl else ""
-        return f"{self.header()}\n\n{plan}{body}<i>{esc(note)}</i>"
+            lines, done, total = checklist_lines(self.plan_text)
+            parts.append(f"📋 <code>{render_progress_bar(done, total)}</code> <b>{done}/{total}</b>")
+            parts += lines
+            parts.append("")
+        else:
+            recent = self.steps[-5:]
+            if len(self.steps) > len(recent):
+                parts.append(f"<i>+{len(self.steps) - len(recent)} earlier steps</i>")
+            parts += [f"{e['icon']} <code>{esc(e['label'])}</code>" for e in recent]
+            if recent:
+                parts.append("")
+        if running and self.plan_total:
+            parts.append(f"⚡ <code>{esc(running['label'])}</code>")
+        parts.append(f"<i>{esc(note)}</i>")
+        return fit_html("\n".join(parts))
+
+    def commands(self) -> list:
+        """Finished shell commands, for the sealed bubble."""
+        out = []
+        for e in self.log:
+            if e["tool"] == "shell_exec":
+                cmd = str((e["args"] or {}).get("cmd") or (e["args"] or {}).get("command") or "")
+                last = next((l.strip() for l in reversed((e["output"] or "").splitlines()) if l.strip()), "")
+                out.append({"cmd": cmd, "ok": e["ok"], "secs": e["secs"], "last": last})
+        return out
+
+    def render_final(self, outcome: str = "done") -> str:
+        """The task bubble after the final answer: everything the run did, collapsed into one
+        message. Commands sit in an expandable quote (tap to open); full output is behind Step log."""
+        icon, word = {"done": ("✅", "Finished"), "stopped": ("🛑", "Stopped"),
+                      "failed": ("⚠️", "Stopped early")}.get(outcome, ("✅", "Finished"))
+        n = len(self.steps)
+        head = f"{icon} <b>{esc(self.label)}</b> · {word} in <b>{fmt_elapsed(self.elapsed())}</b>" \
+               + (f" · 🔧 {n} step{'s' if n != 1 else ''}" if n else "")
+        parts = [head, ""]
+        if self.plan_total:
+            lines, done, total = checklist_lines(self.plan_text, final=True)
+            parts.append(f"📋 <code>{render_progress_bar(done, total)}</code> <b>{done}/{total}</b>")
+            parts += lines
+            parts.append("")
+        cmds = self.commands()
+        if cmds:
+            rows = []
+            for c in cmds[-25:]:
+                row = f"{'✅' if c['ok'] else '❌'} $ {esc(trunc(c['cmd'], 70))} ({c['secs']:.1f}s)"
+                if not c["ok"] and c["last"]:
+                    row += f"\n    {esc(trunc(c['last'], 90))}"
+                rows.append(row)
+            if len(cmds) > 25:
+                rows.insert(0, f"+{len(cmds) - 25} earlier commands")
+            ok = sum(1 for c in cmds if c["ok"])
+            parts.append(f"🖥 <b>{len(cmds)} command{'s' if len(cmds) != 1 else ''}</b> · ✅ {ok}"
+                         + (f" · ❌ {len(cmds) - ok}" if len(cmds) - ok else "") + " <i>(tap to expand)</i>")
+            parts.append("<blockquote expandable>" + "\n".join(rows) + "</blockquote>")
+        return fit_html("\n".join(parts).strip())
 
 
 def stream_view(answer_text: str, status: Status, think_text: str = "") -> str:
@@ -580,7 +672,14 @@ def stream_view(answer_text: str, status: Status, think_text: str = "") -> str:
 def footer(status: Status) -> str:
     n = len(status.steps)
     tools = f" · 🔧 {n} step{'s' if n != 1 else ''}" if n else ""
-    return f"\n\n<i>{status.emoji} {esc(status.label)} · ⏱ {fmt_elapsed(status.elapsed())}{tools}</i>"
+    model_part = ""
+    if getattr(status, "model", None):
+        acct_part = f" ({status.account})" if getattr(status, "account", None) else ""
+        model_part = f" · 🧠 {esc(status.model)}{esc(acct_part)}"
+    switches_part = ""
+    if getattr(status, "switches", None):
+        switches_part = "\n" + "\n".join(f"<i>⚡ {esc(s)}</i>" for s in status.switches)
+    return f"\n\n<i>{status.emoji} {esc(status.label)} · ⏱ {fmt_elapsed(status.elapsed())}{tools}{model_part}</i>{switches_part}"
 
 
 # ─── Step log (for the "Details" button) ─────────────────────────────────────
@@ -631,12 +730,12 @@ def render_task_dashboard(
             clean_text = re.sub(r"[*_`]", "", text).strip()
             if is_done:
                 done_count += 1
-                items.append(f"✅ <code>{esc(clean_text)}</code>")
+                items.append(f"[x] <code>{esc(clean_text)}</code>")
             elif not found_first_pending:
                 found_first_pending = True
-                items.append(f"⏳ <b>{esc(clean_text)}</b>")
+                items.append(f"[⏳] <b>{esc(clean_text)}</b>")
             else:
-                items.append(f"◻️ <i>{esc(clean_text)}</i>")
+                items.append(f"[ ] <i>{esc(clean_text)}</i>")
     else:
         total = 0
 
@@ -691,25 +790,23 @@ def render_command_bubble(
 
 
 def render_shell_summary(cwd: str, commands: list, duration: float) -> str:
-    """Consolidated Shell Session Summary Card shown upon exiting shell mode."""
-    total_cmds = len(commands)
-    header = f"🖥 <b>Shell Session Closed</b>\n⏱ Active: {fmt_elapsed(duration)} · 📁 <code>{esc(cwd)}</code>\n"
-    
+    """Consolidated Shell Session card shown when leaving shell mode."""
+    n = len(commands)
+    ok = sum(1 for c in commands if c.get("exit_code") == 0)
+    stopped = sum(1 for c in commands if c.get("exit_code") is None)
+    bad = n - ok - stopped
+    header = f"🖥 <b>Shell Session Closed</b>\n⏱ {fmt_elapsed(duration)} · 📁 <code>{esc(cwd)}</code>\n"
     if not commands:
         body = "\n<i>No commands were executed.</i>\n"
     else:
+        tally = f"✅ {ok}" + (f" · ❌ {bad}" if bad else "") + (f" · ⏹ {stopped}" if stopped else "")
         lines = []
-        for c in commands[-12:]:  # Show up to 12 most recent commands in summary
-            cmd = c.get("cmd", "")
-            code = c.get("exit_code", 0)
-            took = c.get("took", 0.0)
-            badge = "✅" if code == 0 else f"❌({code})"
-            lines.append(f"{badge} <code>$ {esc(cmd)}</code> <i>({took:.1f}s)</i>")
-        
-        overflow = total_cmds - len(lines)
-        if overflow > 0:
-            lines.insert(0, f"<i>+{overflow} earlier commands…</i>")
-        body = f"\n⚡ <b>Commands Executed ({total_cmds}):</b>\n" + "\n".join(lines) + "\n"
-
-    footer = "\n🤖 <i>HARVIS is back online. How can I help you, Harold?</i>"
+        for c in commands[-12:]:
+            code = c.get("exit_code")
+            badge = "✅" if code == 0 else "⏹" if code is None else f"❌({code})"
+            lines.append(f"{badge} <code>$ {esc(trunc(c.get('cmd', ''), 60))}</code> <i>({c.get('took', 0.0):.1f}s)</i>")
+        if n > len(lines):
+            lines.insert(0, f"<i>+{n - len(lines)} earlier commands…</i>")
+        body = f"\n⚡ <b>{n} command{'s' if n != 1 else ''}</b> · {tally}\n" + "\n".join(lines) + "\n"
+    footer = "\n🤖 <i>HARVIS is back online.</i>" + ("  <i>Tap Step log for the full output.</i>" if commands else "")
     return fit_html(header + body + footer)

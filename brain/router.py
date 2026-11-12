@@ -252,6 +252,7 @@ def complete(history, system_prompt=None, mode="normal", stream_callback=None,
     """
     # All requests route through deep frontier reasoning chain
     effective_chain = _usable(PROVIDER_CHAINS.get(mode, CAPABLE_PROVIDERS))
+    tried = []
 
     for provider in effective_chain:
         name, func = provider["name"], provider["func"]
@@ -264,6 +265,8 @@ def complete(history, system_prompt=None, mode="normal", stream_callback=None,
                                    model=candidate, extra_tools=extra_tools)
                         res["provider"] = name
                         res["model"] = res.get("routed_model") or candidate
+                        if tried:
+                            res["switched_from"] = list(tried)
                         _status(name, True)
                         return res
                     except Exception as m_err:
@@ -293,11 +296,14 @@ def complete(history, system_prompt=None, mode="normal", stream_callback=None,
                         res = func(call_history, system_prompt=system_prompt)
                 res["provider"] = name
                 res["model"] = res.get("routed_model") or name
+                if tried:
+                    res["switched_from"] = list(tried)
                 _status(name, True)
                 return res
         except Exception as e:
             if "Cancelled by user" in str(e):
                 raise
+            tried.append({"provider": name, "error": str(e)})
             logger.warning(f"Provider {name} failed: {e}")
             _status(name, False)
             log_issue("PROVIDER_FAIL", f"Provider '{name}' failed in mode '{mode}'",
