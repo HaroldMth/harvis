@@ -89,7 +89,7 @@ def is_harvis_busy() -> bool:
 
 
 def get_seconds_since_last_user_message() -> float:
-    """Returns seconds elapsed since Harold last sent a message to HARVIS."""
+    """Returns seconds elapsed since the user last sent a message to HARVIS."""
     try:
         conn = get_connection()
         cursor = conn.cursor()

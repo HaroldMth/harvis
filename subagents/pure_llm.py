@@ -8,6 +8,7 @@ import os
 import sys
 import json
 import logging
+from config import personalize
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -20,12 +21,12 @@ from db.store import update_provider_status
 logger = logging.getLogger("harvis.subagent.pure_llm")
 
 DEFAULT_SYSTEM_PROMPTS = {
-    "friday": """You are FRIDAY, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (CachyOS/Arch).
+    "friday": """You are FRIDAY, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (Arch-based).
 Your role is flexible — you can handle system operations, file management, coding, research, diagnostics, and multi-step tasks.
 You can consult other subagents like EDITH by requesting tool `consult_subagent` with agent='edith'.
 Execute tools as needed to complete the task independently, then provide a concise, structured report.""",
 
-    "edith": """You are EDITH, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (CachyOS/Arch).
+    "edith": """You are EDITH, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (Arch-based).
 Your role is flexible — you can handle deep analysis, coding, batch operations, system research, diagnostics, and multi-step workflows.
 You can consult other subagents like FRIDAY by requesting tool `consult_subagent` with agent='friday'.
 Execute tools as needed to complete the task independently, then provide a structured, detailed report."""
@@ -40,11 +41,12 @@ def query_subagent_llm(agent_name: str, task_prompt: str, custom_system_prompt: 
     clean_name = agent_name.lower().strip()
     sys_prompt = custom_system_prompt or DEFAULT_SYSTEM_PROMPTS.get(
         clean_name,
-        f"You are {agent_name.upper()}, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (CachyOS/Arch).\n"
+        f"You are {agent_name.upper()}, a general-purpose autonomous AI subagent managed by HARVIS on Harold's Linux desktop (Arch-based).\n"
         f"Your role is fully flexible — you can handle any task including coding, system operations, research, data processing, web scraping, diagnostics, or multi-step workflows.\n"
         f"You have full access to tools and can consult peer subagents using `consult_subagent(agent='...', task='...')`.\n"
         f"Execute tools autonomously as needed to complete the task independently, then provide a clear, structured report."
     )
+    sys_prompt = personalize(sys_prompt)
 
     history = [
         {"role": "user", "content": f"[SYSTEM INSTRUCTION FOR SUBAGENT {agent_name.upper()}]:\n{sys_prompt}\n\n[TASK]:\n{task_prompt}"}

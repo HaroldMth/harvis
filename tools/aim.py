@@ -1,7 +1,7 @@
 """
 HARVIS Aim — Unified visual click with coarse-to-fine grounding and verification.
 
-Implements the pipeline recommended by the accurate-vision-llm-agent-guide:
+Implements the pipeline recommended for accurate vision-LLM agents:
   1. Coarse ground  — locate the general area on the full screenshot
   2. Fine ground    — zoom into that area, find the exact target
   3. Confirm pass   — "is the red box on {description}?" yes/no

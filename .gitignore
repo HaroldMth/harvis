@@ -1,22 +1,30 @@
-node_modules/
-fish-tts-api/
-.harvis/
-__pycache__/
-*.pyc
+# secrets / local config
 .env
 .tokens
-db/harvis.db
-db/store.db
-db/busy_state.json
+
+# runtime state (lives in ~/.harvis, but just in case)
+.harvis/
+db/*.db
+db/*.json
+SELF_IMPROVEMENT.md
+task.md
+
+# models & media
 audio/silero_vad.onnx
-.vscode/
-*.patch
-*.log
-*.bak*
 *.mp3
 *.wav
+
+# python / node
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+ui/node_modules/
+ui/dist/
+
+# misc
+.vscode/
+*.log
+*.bak*
 *.tmp
-.freebuff/
-my_app/
-task.md
-SELF_IMPROVEMENT.md
+*.patch

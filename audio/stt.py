@@ -11,9 +11,9 @@ import threading
 
 logger = logging.getLogger("harvis.stt")
 
-MODEL_SIZE      = os.environ.get("HARVIS_STT_MODEL",   "base.en")
-DEVICE          = os.environ.get("HARVIS_STT_DEVICE",  "cpu")
-COMPUTE_TYPE    = os.environ.get("HARVIS_STT_COMPUTE", "int8")
+MODEL_SIZE      = "base.en"
+DEVICE          = "cpu"
+COMPUTE_TYPE    = "int8"
 KEEP_ALIVE_SECS = 120
 
 _model        = None

@@ -3,7 +3,7 @@ import socket
 import sys
 
 def main():
-    socket_path = "/tmp/byteai.sock"
+    socket_path = "/tmp/harvis.sock"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.connect(socket_path)

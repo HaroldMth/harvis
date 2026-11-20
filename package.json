@@ -1,16 +1,11 @@
 {
   "name": "harvis",
   "version": "1.0.0",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "main": "puter_stt.mjs",
+  "license": "MIT",
+  "description": "Puter.js speech-to-text helper for HARVIS",
   "dependencies": {
-    "@heyputer/puter.js": "^2.6.0",
-    "localtunnel": "^2.0.2"
-  }
+    "@heyputer/puter.js": "^2.6.0"
+  },
+  "private": true
 }

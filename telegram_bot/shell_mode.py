@@ -33,7 +33,7 @@ import telegram_bot.tg_ui as ui
 
 logger = logging.getLogger("harvis.shell")
 
-DEFAULT_TIMEOUT = int(os.environ.get("HARVIS_SHELL_MODE_TIMEOUT", "900"))
+DEFAULT_TIMEOUT = 900
 MAX_OUTPUT_BYTES = 64 * 1024 * 1024   # a command that writes more than this is killed
 MAX_LIVE_CHARS = 400_000        # in-memory buffer per command (the state trailer must fit inside)
 MAX_KEPT_OUTPUT = 60_000        # per-command output kept for the summary / full log
@@ -355,7 +355,7 @@ async def run_in_session(update, sess: ShellSession, cmd: str, io, user_id):
 def handoff_text(cwd: str, results: list, duration: float) -> str:
     """Compact note for HARVIS's conversation memory (kept short: the chat prefix is capped)."""
     if not results:
-        return f"[Harold opened and closed a shell session ({ui.fmt_elapsed(duration)}); no commands were run.]"
+        return f"[The user opened and closed a shell session ({ui.fmt_elapsed(duration)}); no commands were run.]"
     parts = []
     for r in results[-12:]:
         if r.exit_code == 0:
@@ -366,7 +366,7 @@ def handoff_text(cwd: str, results: list, duration: float) -> str:
             err = next((l for l in reversed(r.output.splitlines()) if l.strip()), "")[:80]
             parts.append(f"`{r.cmd[:70]}` failed (exit {r.exit_code}){': ' + err if err else ''}")
     more = f" (+{len(results) - 12} earlier)" if len(results) > 12 else ""
-    return (f"[Harold ran {len(results)} command(s) himself in shell mode over {ui.fmt_elapsed(duration)}"
+    return (f"[The user ran {len(results)} command(s) himself in shell mode over {ui.fmt_elapsed(duration)}"
             f"{more}: " + "; ".join(parts) + f". The working directory is now {cwd}.]")
 
 

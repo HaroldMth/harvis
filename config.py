@@ -1,7 +1,19 @@
+from pathlib import Path
 from dotenv import load_dotenv
 import os
 
-load_dotenv(os.path.expanduser("~/.tokens"))
+# One loader: .env in the project root first, then ~/.tokens (if present) on top.
+load_dotenv(Path(__file__).resolve().parent / ".env")
+load_dotenv(os.path.expanduser("~/.tokens"), override=True)
+
+# Name the assistant uses for you in prompts and messages.
+USER_NAME = os.getenv("HARVIS_USER_NAME", "User")
+
+
+def personalize(text: str) -> str:
+    """Swap the placeholder owner name baked into prompt text for USER_NAME."""
+    return text.replace("HAROLD", USER_NAME.upper()).replace("Harold", USER_NAME)
+
 
 GEMINI_API_KEY       = os.getenv("GEMINI")
 POLLINATIONS_API_KEY = os.getenv("POLLINATIONS")
@@ -11,7 +23,7 @@ CEREBRAS_API_KEY      = os.getenv("CEREBRAS")
 MISTRAL_API_KEY       = os.getenv("MISTRAL")
 COHERE_API_KEY        = os.getenv("COHERE")
 OMNIROUTE_API_KEY     = os.getenv("OMNIROUTE")
-OPUS_PROXY_API_KEY    = os.getenv("OPUS_PROXY", "ak-NyUBMMR5MdA1SFhFV5dx1a_P20bOQ3xV")
+OPUS_PROXY_API_KEY    = os.getenv("OPUS_PROXY")
 
 # Directionally Local Config (GPT-6.1 Sol / GPT-6 Luna / DeepSeek)
 DL_CONFIG_PATHS = [

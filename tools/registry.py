@@ -33,7 +33,7 @@ logger = logging.getLogger("harvis.registry")
 TOOLS_SCHEMA = [
     {
         "name": "close_app",
-        "description": "Close, terminate, or kill running desktop applications by name (e.g. chrome, dolphin, settings, firefox, code, all). Use this whenever Harold asks to kill, close, or stop an application.",
+        "description": "Close, terminate, or kill running desktop applications by name (e.g. chrome, dolphin, settings, firefox, code, all). Use this whenever the user asks to kill, close, or stop an application.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -201,7 +201,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "browser_fetch",
-        "description": "Fetch and read an external public webpage URL in a headless background sandbox with full JavaScript rendering. DO NOT USE THIS to inspect what Harold is currently looking at on his screen or what is open in his desktop browser (e.g. WhatsApp Web, Gmail, Discord, or any logged-in session). For viewing, reading, or inspecting Harold's screen or open browser windows, ALWAYS use screenshot_and_analyze instead.",
+        "description": "Fetch and read an external public webpage URL in a headless background sandbox with full JavaScript rendering. DO NOT USE THIS to inspect what the user is currently looking at on his screen or what is open in his desktop browser (e.g. WhatsApp Web, Gmail, Discord, or any logged-in session). For viewing, reading, or inspecting the user's screen or open browser windows, ALWAYS use screenshot_and_analyze instead.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -404,7 +404,7 @@ TOOLS_SCHEMA = [
                 },
                 "active_dir": {
                     "type": "string",
-                    "description": "Root project directory path associated with this session (e.g. '/home/harold/youtube_downloader_app')"
+                    "description": "Root project directory path associated with this session (e.g. '~/projects/my_projeoader_app')"
                 },
                 "notes": {
                     "type": "string",
@@ -416,7 +416,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "desktop_look",
-        "description": "Inspect Harold's desktop screen, open windows, and interactive GUI widgets. Use mode='windows' to list active and open application windows. Use mode='ui' to read the accessibility widget tree of the active window (buttons, text inputs, checkboxes). Use mode='ocr' to capture fullscreen and extract text via OCR.",
+        "description": "Inspect the user's desktop screen, open windows, and interactive GUI widgets. Use mode='windows' to list active and open application windows. Use mode='ui' to read the accessibility widget tree of the active window (buttons, text inputs, checkboxes). Use mode='ocr' to capture fullscreen and extract text via OCR.",
         "parameters": {
             "type": "object",
             "properties": {

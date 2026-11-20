@@ -28,6 +28,8 @@ from brain.modes import parse_slash, switch_message, status_message, DEFAULT_MOD
 from tools.registry import dispatch
 from audio.tts import text_to_speech, clean_text_for_tts
 
+WAKEWORD_ENABLED = False  # set True to listen for the "HARVIS" wake word
+
 input_queue = queue.Queue()
 detector = None
 gui = None
@@ -235,7 +237,7 @@ def on_wakeword_detected(clean_prompt="", raw_text=""):
 
 def ipc_listener_loop():
     import socket
-    socket_path = "/tmp/byteai.sock"
+    socket_path = "/tmp/harvis.sock"
     if os.path.exists(socket_path):
         os.remove(socket_path)
 
@@ -259,20 +261,10 @@ def ipc_listener_loop():
             except Exception as e:
                 logger.error(f"IPC listener error: {e}")
 
-def load_env():
-    env_path = os.path.join(os.path.dirname(__file__), ".env")
-    if os.path.exists(env_path):
-        with open(env_path, "r") as f:
-            for line in f:
-                if "=" in line and not line.startswith("#"):
-                    k, v = line.strip().split("=", 1)
-                    os.environ[k] = v
-
 def main():
     global detector, gui
     
     logger.info("Initializing configuration and environment...")
-    load_env()
     if not os.environ.get("PUTER_AUTH_TOKEN"):
         logger.info("Puter auth token missing. Launching local auth server...")
         from auth_server import acquire_puter_token
@@ -296,14 +288,20 @@ def main():
     ipc_thread = threading.Thread(target=ipc_listener_loop, daemon=True)
     ipc_thread.start()
 
-    # Ambient wake word disabled to preserve battery and keep CPU idle
+    # Ambient wake word is opt-in (needs `pip install openwakeword`); off by default to keep the CPU idle
     ww_listener = None
+    if WAKEWORD_ENABLED:
+        from audio.wakeword import WakeWordListener
+        ww_listener = WakeWordListener(on_wakeword_detected)
+        ww_listener.start()
     
     try:
         gui.app.exec()
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt received. Exiting...")
     finally:
+        if ww_listener:
+            ww_listener.stop()
         if detector:
             detector.stop_recording()
 

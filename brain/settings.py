@@ -1,49 +1,38 @@
 """Tunable knobs for the autonomous harness.
 
-Every value can be overridden with an environment variable (HARVIS_<NAME>) so
-nothing about how the agent is allowed to run is buried in control flow.
+Edit the values below to change how the agent is allowed to run.
 A value of 0 means "no limit" for budgets and caps.
 """
 
-import os
-
-
-def _int(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(f"HARVIS_{name}", default))
-    except (TypeError, ValueError):
-        return default
-
-
 # --- Budgets (hard stops; the agent can see them and decide for itself) ---
-MAX_STEPS = _int("MAX_STEPS", 100)
-MAX_DURATION_SEC = _int("MAX_DURATION_SEC", 1800)
+MAX_STEPS = 100
+MAX_DURATION_SEC = 1800
 
 # --- Context sizing (chars, not tokens) ---
-OBS_CHARS = _int("OBS_CHARS", 6000)          # per tool result shown to the agent (head + tail kept)
-CONTEXT_CHARS = _int("CONTEXT_CHARS", 24000)  # rolling history window; older steps stay in trace.jsonl
+OBS_CHARS = 6000          # per tool result shown to the agent (head + tail kept)
+CONTEXT_CHARS = 24000  # rolling history window; older steps stay in trace.jsonl
 
 # --- Repetition: facts get reported to the agent, only a very high count aborts ---
-REPEAT_WINDOW = _int("REPEAT_WINDOW", 20)    # how many recent actions to compare
-REPEAT_NOTICE = _int("REPEAT_NOTICE", 3)     # tell the agent "you've run this exact action N times"
-REPEAT_ABORT = _int("REPEAT_ABORT", 8)       # hard stop (0 = never)
+REPEAT_WINDOW = 20    # how many recent actions to compare
+REPEAT_NOTICE = 3     # tell the agent "you've run this exact action N times"
+REPEAT_ABORT = 8       # hard stop (0 = never)
 
 # --- Earlier-chat context: hard cap so the prompt (and response time) stops growing every turn ---
-PREFIX_CHARS = _int("PREFIX_CHARS", 8000)
+PREFIX_CHARS = 8000
 
 # --- Old tool outputs: only the newest few are kept in full; older ones shrink to a stub ---
-KEEP_RECENT_OBS = _int("KEEP_RECENT_OBS", 2)
-OLD_OBS_CHARS = _int("OLD_OBS_CHARS", 400)
+KEEP_RECENT_OBS = 2
+OLD_OBS_CHARS = 400
 
 # --- Text-only replies while work is unfinished: how many times in a row to push the agent on ---
-MAX_NUDGES = _int("MAX_NUDGES", 2)       # 0 = never; a plain-text reply then always ends the task
+MAX_NUDGES = 2       # 0 = never; a plain-text reply then always ends the task
 
 # --- Engine failures: retry the whole provider chain before giving up ---
-ENGINE_RETRIES = _int("ENGINE_RETRIES", 3)
-ENGINE_RETRY_BACKOFF = _int("ENGINE_RETRY_BACKOFF", 3)  # seconds, multiplied by attempt number
+ENGINE_RETRIES = 3
+ENGINE_RETRY_BACKOFF = 3  # seconds, multiplied by attempt number
 
-# --- Prompt: point at a file to replace the default entirely ---
-PROMPT_FILE = os.environ.get("HARVIS_HARNESS_PROMPT_FILE", "")
+# --- Prompt: set a file path to replace the default entirely ---
+PROMPT_FILE = ""
 
 DEFAULT_PROMPT = (
     "You are HARVIS, working autonomously on a goal on this machine. "
@@ -64,6 +53,7 @@ DEFAULT_PROMPT = (
 
 
 def load_prompt() -> str:
+    import os
     if PROMPT_FILE and os.path.exists(PROMPT_FILE):
         with open(PROMPT_FILE, "r", encoding="utf-8") as f:
             return f.read().strip()

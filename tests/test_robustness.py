@@ -170,7 +170,7 @@ def test_shell_timeout_default_is_long_enough_for_builds(monkeypatch):
     import inspect
     from tools import system
     src = inspect.getsource(system.shell_exec)
-    assert 'HARVIS_SHELL_TIMEOUT", "120"' in src and '"HARVIS_SHELL_MAX_TIMEOUT", "1800"' in src
+    assert "default_timeout = 120" in src and "max_timeout = 1800" in src
 
 
 # ── security defaults ────────────────────────────────────────────────────────

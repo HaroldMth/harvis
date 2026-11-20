@@ -1,7 +1,7 @@
 """HARVIS Tool Plugin: gmail
 
 Provides Gmail integration for HARVIS to read, search, summarize unread inbox emails via IMAP
-and compose/send emails via SMTP using App Password credentials configured in ~/.tokens.
+and compose/send emails via SMTP using App Password credentials configured in .env.
 """
 
 import os
@@ -92,6 +92,7 @@ def _decode_str(val):
 def _get_credentials():
     try:
         from dotenv import load_dotenv
+        load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
         load_dotenv(os.path.expanduser("~/.tokens"), override=True)
     except Exception:
         pass
@@ -105,7 +106,7 @@ def check_emails_handler(args=None):
     if not user or not passwd:
         return {
             "success": False,
-            "error": "Gmail credentials not configured in ~/.tokens. Please add GMAIL_USER='your@gmail.com' and GMAIL_APP_PASSWORD='xxxx xxxx xxxx xxxx' to ~/.tokens."
+            "error": "Gmail credentials not configured in .env. Please add GMAIL_USER='your@gmail.com' and GMAIL_APP_PASSWORD='xxxx xxxx xxxx xxxx' to ~/.tokens."
         }
 
     args = args or {}
@@ -188,7 +189,7 @@ def send_email_handler(args):
     if not user or not passwd:
         return {
             "success": False,
-            "error": "Gmail credentials not configured in ~/.tokens. Please add GMAIL_USER='your@gmail.com' and GMAIL_APP_PASSWORD='xxxx xxxx xxxx xxxx' to ~/.tokens."
+            "error": "Gmail credentials not configured in .env. Please add GMAIL_USER='your@gmail.com' and GMAIL_APP_PASSWORD='xxxx xxxx xxxx xxxx' to ~/.tokens."
         }
 
     if isinstance(args, str):

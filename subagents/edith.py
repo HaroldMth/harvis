@@ -33,7 +33,7 @@ def check_system_updates() -> dict:
         return {"success": False, "error": str(e)}
 
 
-def deep_log_diagnose(service_name: str = "byteai.service") -> dict:
+def deep_log_diagnose(service_name: str = "harvis.service") -> dict:
     """Performs deep log traceback extraction for a specific service or application."""
     try:
         res = subprocess.run(
@@ -106,7 +106,7 @@ def run_edith(task: str = "analyze") -> str:
 
     # Service Deep Diagnostics
     if "diagnose" in task_lower or "traceback" in task_lower or "crash" in task_lower or "service" in task_lower:
-        service_target = "byteai.service"
+        service_target = "harvis.service"
         for word in task.split():
             if ".service" in word:
                 service_target = word
@@ -122,11 +122,11 @@ def run_edith(task: str = "analyze") -> str:
         res = directory_audit(".")
         if res.get("success"):
             s = res["stats"]
-            report.append(f"\n📁 **Workspace Audit (`/home/harold/HARVIS`):**")
+            report.append(f"\n📁 **Workspace Audit (`{os.getcwd()}`):**")
             report.append(f"- **Total Files:** `{s['total_files']}` | **Size:** `{s['total_size_mb']} MB`")
 
     return "\n".join(report)
 
 
 if __name__ == "__main__":
-    print(run_edith("diagnose byteai.service and update check"))
+    print(run_edith("diagnose harvis.service and update check"))

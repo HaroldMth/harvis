@@ -236,8 +236,8 @@ def shell_exec(cmd: str = None, command: str = None, timeout: int = None, is_dae
 
     is_daemon = is_daemon or kwargs.get("daemon", False) or kwargs.get("background", False)
 
-    default_timeout = int(os.environ.get("HARVIS_SHELL_TIMEOUT", "120"))
-    max_timeout = int(os.environ.get("HARVIS_SHELL_MAX_TIMEOUT", "1800"))
+    default_timeout = 120
+    max_timeout = 1800
     raw_timeout = timeout or kwargs.get("timeout") or default_timeout
     try:
         wait_time = max(3, min(max_timeout, int(raw_timeout)))

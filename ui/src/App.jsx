@@ -12,8 +12,8 @@ import * as Lu from "react-icons/lu";
 import * as Tb from "react-icons/tb";
 
 // ── Design tokens ─────────────────────────────────────────────────────────
-// Grounded in a terminal / systemd-log aesthetic (Harold builds Linux distros
-// and works from a shell all day) instead of the generic dark-purple-glass
+// Grounded in a terminal / systemd-log aesthetic (a tool that lives in a
+// shell all day) instead of the generic dark-purple-glass
 // "AI product" default. Amber phosphor accent, sharp corners, no gradients,
 // no blur, hairline borders. Monospace throughout — this is a console, not
 // a chat app that happens to be dark mode.
@@ -486,7 +486,7 @@ function ThinkingLine() {
 function ChatRow({ role, content, actions }) {
   const isUser = role === "user";
   const isSystem = role === "system";
-  const label = isUser ? "> harold" : (isSystem ? "# mode" : "# harvis");
+  const label = isUser ? "> you" : (isSystem ? "# mode" : "# harvis");
   const labelColor = isUser ? C.textMuted : C.amber;
 
   // Extract any attached image from user message
@@ -549,7 +549,7 @@ function ChatArea({ items, isThinking, onSelectPrompt }) {
 
   const suggestions = [
     "audit journalctl errors and check system health with friday",
-    "run deep diagnostics on byteai.service with edith",
+    "run deep diagnostics on harvis.service with edith",
     "build an interactive task manager react component",
     "show weather today in a react artifact",
   ];
@@ -807,7 +807,7 @@ export default function App() {
 
       pendingActionsRef.current = [
         { tool_name: "spawn_subagent", tool_args: { agent: "friday", task: "audit journalctl errors & system health" }, status: "success", output: "system metrics nominal. 0 journalctl errors." },
-        { tool_name: "spawn_subagent", tool_args: { agent: "edith", task: "diagnose byteai.service" }, status: "success", output: "deep diagnostics complete. 0 active tracebacks." },
+        { tool_name: "spawn_subagent", tool_args: { agent: "edith", task: "diagnose harvis.service" }, status: "success", output: "deep diagnostics complete. 0 active tracebacks." },
       ];
       setTimeline(prev => [
         ...prev,
@@ -815,7 +815,7 @@ export default function App() {
         {
           role: "assistant",
           actions: [...pendingActionsRef.current],
-          content: `\`\`\`jsx\nexport default function App() {\n  return (\n    <div style={{padding:24,background:'#0a0a0a',border:'1px solid #242424',color:'#d9d8d3',fontFamily:'monospace'}}>\n      <p style={{color:'#e8a33d',fontWeight:700,marginBottom:8}}>harvis // subagent report</p>\n      <p style={{fontSize:13,color:'#7a7a74'}}>friday + edith checks passed. all clear, harold.</p>\n    </div>\n  );\n}\n\`\`\``,
+          content: `\`\`\`jsx\nexport default function App() {\n  return (\n    <div style={{padding:24,background:'#0a0a0a',border:'1px solid #242424',color:'#d9d8d3',fontFamily:'monospace'}}>\n      <p style={{color:'#e8a33d',fontWeight:700,marginBottom:8}}>harvis // subagent report</p>\n      <p style={{fontSize:13,color:'#7a7a74'}}>friday + edith checks passed. all clear.</p>\n    </div>\n  );\n}\n\`\`\``,
         },
       ]);
   }, [chatMode]);

@@ -671,7 +671,7 @@ class HarnessRunner:
                     if not ok:
                         facts.append("ACTION FAILED: Inspect the error/stderr above. Do NOT surrender or say you couldn't complete it. Try an alternative tool, search/find commands, or different paths to resolve Harold's goal.")
                     if tool_res.get("cancelled"):
-                        facts.append("Harold stopped this command. The cancellation result is shown above; acknowledge it and decide whether to continue with another approach.")
+                        facts.append("The user stopped this command. The cancellation result is shown above; acknowledge it and decide whether to continue with another approach.")
                     if tool_res.get("timed_out"):
                         facts.append("command did not exit on its own and was killed")
                     if settings.REPEAT_NOTICE and repeats >= settings.REPEAT_NOTICE:
@@ -717,7 +717,7 @@ class HarnessRunner:
                         {"type": "tool_call", "tool_name": "finish", "tool_args": tool_args})})
                     history.append({
                         "role": "tool",
-                        "content": "[harness: finish requires a descriptive summary for Harold. Please reply in plain text describing exactly what you completed and verified.]"
+                        "content": "[harness: finish requires a descriptive summary for the user. Please reply in plain text describing exactly what you completed and verified.]"
                     })
                     continue
 

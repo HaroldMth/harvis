@@ -104,7 +104,7 @@ async def _playwright_fetch(
 
             if is_captcha:
                 if headless:
-                    logger.info("CAPTCHA detected in headless mode! Relaunching visible browser for Harold to solve...")
+                    logger.info("CAPTCHA detected in headless mode! Relaunching visible browser for the user to solve...")
                     await browser.close()
                     return await _playwright_fetch(
                         url=url, wait_for=wait_for, extract=extract,
@@ -112,7 +112,7 @@ async def _playwright_fetch(
                         max_chars=max_chars, timeout_ms=60000, headless=False
                     )
                 else:
-                    logger.info("CAPTCHA window open! Waiting up to 40s for Harold to solve the CAPTCHA...")
+                    logger.info("CAPTCHA window open! Waiting up to 40s for the user to solve the CAPTCHA...")
                     for _ in range(40):
                         await asyncio.sleep(1)
                         try:
@@ -217,7 +217,7 @@ def browser_fetch(
     """
     Fetch and read any webpage using a real Chromium browser.
     Handles JavaScript rendering, SPAs, Cloudflare, lazy loading.
-    If a CAPTCHA is encountered, opens a visible browser window so Harold can solve it!
+    If a CAPTCHA is encountered, opens a visible browser window so the user can solve it!
 
     Args:
         url: The full URL to fetch (must start with http:// or https://)

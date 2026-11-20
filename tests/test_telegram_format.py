@@ -300,7 +300,7 @@ def test_progress_bar_and_clean_ansi():
 
 def test_dual_layer_renderers_produce_valid_telegram_html():
     # 1. Command bubble
-    bubble = ui.render_command_bubble("npm install", 2.3, "added 42 packages", is_running=False, exit_code=0, cwd="/home/harold/project")
+    bubble = ui.render_command_bubble("npm install", 2.3, "added 42 packages", is_running=False, exit_code=0, cwd="/home/user/project")
     assert not problems(bubble)
     assert "exit 0" in bubble
 
@@ -315,7 +315,7 @@ def test_dual_layer_renderers_produce_valid_telegram_html():
         {"cmd": "ls -la", "exit_code": 0, "took": 0.1, "snippet": "total 4"},
         {"cmd": "git status", "exit_code": 0, "took": 0.2, "snippet": "clean"},
     ]
-    summary = ui.render_shell_summary("/home/harold", history, 45.2)
+    summary = ui.render_shell_summary("/home/user", history, 45.2)
     assert not problems(summary)
     assert "Shell Session Closed" in summary
     assert "Commands Executed (2)" in summary

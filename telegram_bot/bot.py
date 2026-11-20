@@ -47,7 +47,7 @@ from db.store import (
     create_session, get_active_session, set_active_session,
     list_user_sessions, get_session_info, update_session, get_recent_sessions_summary
 )
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, personalize
 
 ensure_dirs()
 _HARVIS_HOME = str(HARVIS_HOME)
@@ -61,7 +61,7 @@ logger = logging.getLogger("harvis.telegram")
 # ─── Telegram-specific System Prompt ─────────────────────────────────────────
 # This overrides the desktop JSX prompt so HARVIS replies in clean plain text.
 TELEGRAM_SYSTEM_PROMPT = """[INTERFACE: Telegram Messenger]
-You are HARVIS, Harold's personal, uninhibited AI assistant running locally on his Linux desktop (CachyOS/Arch).
+You are HARVIS, Harold's personal, uninhibited AI assistant running locally on his Linux desktop (Arch-based).
 Harold is currently messaging you through Telegram — always keep this in mind.
 
 OWNERSHIP & UNINHIBITED ASSISTANCE:
@@ -137,7 +137,7 @@ CRITICAL RULES FOR TELEGRAM MODE:
 
 SESSION & WORKSPACE MANAGEMENT:
 - HARVIS features persistent project workspaces (sessions with 4-letter IDs) and a project registry.
-- Known projects live in `~/.harvis/projects.json` (e.g., PocketPilot is `/home/harold/pocketpilot_flutter`, HARVIS is `/home/harold/HARVIS`).
+- Known projects live in `~/.harvis/projects.json` (e.g., my_app is `~/projects/my_app`).
 - NEVER run `find ~` or fish across the filesystem looking for an existing project! Always check `active_dir` or known project paths first.
 - Relative tool paths (`file_op`, `read_file`, `shell_exec`) automatically resolve inside the active project directory (`active_dir`).
 - You have the tool `session_manager(action='create'|'list'|'switch'|'update'|'info')`.
@@ -207,7 +207,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     welcome = (
         "🤖 <b>HARVIS Control Interface</b>\n\n"
-        "Hey Harold! Your desktop assistant is online.\n\n"
+        "Hey! Your desktop assistant is online.\n\n"
         "<b>Engines</b>\n"
         "🛡️ <b>Default</b> · <code>kr/claude-sonnet-4.5</code>\n"
         "⚡ <b>Fast</b> · <code>kr/glm-5</code> (use <code>/fast &lt;query&gt;</code>)\n\n"
@@ -339,7 +339,7 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⚡ <b>Switched to Session: <code>{target_sid}</code></b>\n"
         f"• <b>Title:</b> {ui.esc(info.get('title', target_sid))}\n"
         f"• <b>Working Directory:</b> <code>{ui.esc(info.get('active_dir') or 'Not set')}</code>\n\n"
-        f"Context and memory restored. What would you like to do next, Harold?"
+        f"Context and memory restored. What would you like to do next?"
     )
 
 
@@ -429,7 +429,7 @@ async def edith_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_user_allowed(user.id, user.username):
         return
 
-    task = " ".join(context.args) if context.args else "Perform deep log traceback diagnostics on byteai.service"
+    task = " ".join(context.args) if context.args else "Perform deep log traceback diagnostics on harvis.service"
     msg = await send_html(update.message, f"⚙️ <b>Spawning EDITH…</b>\n<code>{ui.esc(task)}</code>")
     res = await asyncio.to_thread(spawn_subagent, "edith", task)
     output = clean_response(res.get("output", "")) or f"EDITH finished task: {task}"
@@ -990,7 +990,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # cancel it (an overnight job must not die because you asked a side question).
 RUNNING = set()
 QUEUES = {}     # user_id -> [(update, context, prompt, mode, kwargs)]
-NEW_MSG_POLICY = os.getenv("HARVIS_TG_NEW_MSG", "queue").lower()   # "queue" | "interrupt"
+NEW_MSG_POLICY = "queue"   # "queue" | "interrupt"
 
 
 async def submit_query(update, context, prompt_text, mode="normal", **kw):
@@ -1190,7 +1190,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             user_id=f"telegram_{user.id}",
             mode=mode,
             engine=engine,
-            system_prompt=TELEGRAM_SYSTEM_PROMPT,
+            system_prompt=personalize(TELEGRAM_SYSTEM_PROMPT),
             history_prefix=prefix,
             initial_plan=initial_plan
         )
@@ -1214,7 +1214,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await io.drain()
         status_code = result.get("status")
         if status_code == "cancelled":
-            final_text = "🛑 **Generation stopped by Harold.**"
+            final_text = "🛑 **Generation stopped.**"
         elif status_code in ("finished", "answered"):
             final_text = result.get("output") or ""
             if status_code == "finished" and result.get("success") is False and final_text:
@@ -1238,7 +1238,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             # Never send a lonely emoji thumbs-up without context
             summary_from_status = (
                 f"Task completed ({len(status.log)} step{'s' if len(status.log) != 1 else ''})."
-                if status.log else "All done, Harold!"
+                if status.log else "All done!"
             )
             chunks = [f"<b>{summary_from_status}</b>"]
         foot = ui.footer(status)
@@ -1392,7 +1392,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_edit(
             query.message,
             f"📋 <b>{ui.esc(plan.get('plan_type', 'PLAN'))}: {ui.esc(plan.get('title', ''))}</b>\n\n"
-            f"✅ <b>Approved by Harold. Starting execution now…</b>"
+            f"✅ <b>Approved. Starting execution now…</b>"
         )
         task_prompt = plan.get("task_prompt", "")
         full_md = plan.get("full_markdown", "")
@@ -1449,7 +1449,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 query.message,
                 f"🛑 <b>Command Terminated:</b>\n"
                 f"<code>{ui.esc(cmd_name)}</code>\n\n"
-                f"<b>PID:</b> <code>{pid}</code> (Stopped by Harold)"
+                f"<b>PID:</b> <code>{pid}</code> (Stopped by user)"
             )
         else:
             await query.answer("Process was already terminated or not found.", show_alert=False)
@@ -1622,7 +1622,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         res = spawn_subagent("friday", "Audit journalctl error logs and system health. Plain text reply.")
         output = clean_response(res.get("output", "Done."))
     elif data == "cmd_edith_diag":
-        res = spawn_subagent("edith", "Diagnose byteai.service and check system updates. Plain text reply.")
+        res = spawn_subagent("edith", "Diagnose harvis.service and check system updates. Plain text reply.")
         output = clean_response(res.get("output", "Done."))
     else:
         output = "Unknown command."

@@ -569,7 +569,7 @@ def _ocr_words(path: str, imap):
     except Exception:  # noqa: BLE001
         return _parse_tsv(_tess_tsv(path), 1, imap)
     from concurrent.futures import ThreadPoolExecutor
-    factor = 2 if os.environ.get("HARVIS_OCR_UPSCALE", "1") != "0" else 1
+    factor = 2
     cores = os.cpu_count() or 2
     strips = max(1, min(6, cores // 2))
     jobs, tmps = [], []

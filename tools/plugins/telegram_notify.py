@@ -1,6 +1,6 @@
 """HARVIS Tool Plugin: send_telegram
 
-Allows HARVIS to send direct Telegram messages, photos, audio, voice notes, and files to Harold's phone/Telegram app on demand.
+Allows HARVIS to send direct Telegram messages, photos, audio, voice notes, and files to the user's phone/Telegram app on demand.
 """
 
 import os
@@ -16,13 +16,13 @@ try:
     from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
 except ImportError:
     TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM")
-    TELEGRAM_ALLOWED_USERS = [8782443889]
+    TELEGRAM_ALLOWED_USERS = []
 
 from db.store import save_message
 
 PLUGIN_SCHEMA = {
     "name": "send_telegram",
-    "description": "Send direct Telegram messages, media, photos, audio/mp3, voice notes, or files/documents to Harold's phone/Telegram app.",
+    "description": "Send direct Telegram messages, media, photos, audio/mp3, voice notes, or files/documents to the user's phone/Telegram app.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -61,7 +61,7 @@ def _detect_media_type(file_path: str, requested: str = "auto") -> str:
 def handler(args):
     token = TELEGRAM_BOT_TOKEN or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM")
     if not token:
-        return {"success": False, "error": "TELEGRAM_BOT_TOKEN is not configured in ~/.tokens."}
+        return {"success": False, "error": "TELEGRAM_BOT_TOKEN is not configured in .env."}
 
     text = ""
     file_path = None
@@ -82,7 +82,9 @@ def handler(args):
     if not text and not file_path:
         return {"success": False, "error": "Either 'message' or 'file_path' must be provided."}
 
-    chat_ids = TELEGRAM_ALLOWED_USERS or [8782443889]
+    chat_ids = TELEGRAM_ALLOWED_USERS
+    if not chat_ids:
+        return {"success": False, "error": "TELEGRAM_ALLOWED_USERS is not configured in .env."}
     base_url = f"https://api.telegram.org/bot{token}"
     success_count = 0
 

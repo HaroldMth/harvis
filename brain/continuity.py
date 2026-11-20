@@ -14,7 +14,7 @@ from pathlib import Path
 
 logger = logging.getLogger("harvis.continuity")
 
-HARVIS_DIR = Path(os.environ.get("HARVIS_DIR", Path.home() / ".harvis"))
+from brain.paths import HARVIS_DIR
 STATE_FILE = HARVIS_DIR / "STATE.md"
 SESSIONS_DIR = HARVIS_DIR / "sessions"
 

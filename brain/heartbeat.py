@@ -1,7 +1,7 @@
 """HARVIS Ambient Liveness Heartbeat Daemon.
 
 Periodically evaluates system context, user activity, time of day, and recent history
-using OmniRoute to determine if HARVIS should proactively reach out to Harold with a warm,
+using OmniRoute to determine if HARVIS should proactively reach out to the user with a warm,
 empathetic, or useful message on Telegram and Desktop.
 """
 
@@ -22,7 +22,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, personalize
 from brain.providers import call_omniroute
 from db.store import save_message, get_connection
 from tools.desktop import notify
@@ -33,7 +33,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("harvis.heartbeat")
 
-STATE_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "db", "heartbeat_state.json"))
+from brain.paths import HARVIS_DIR
+STATE_FILE = str(HARVIS_DIR / "heartbeat_state.json")
 
 
 def load_state() -> dict:
@@ -69,7 +70,7 @@ EXPLORE_TARGETS = [
 
 
 def explore_random_directory() -> dict | None:
-    """Out of boredom/curiosity, HARVIS explores a random directory on Harold's PC."""
+    """Out of boredom/curiosity, HARVIS explores a random directory on the user's PC."""
     target = random.choice(EXPLORE_TARGETS)
     if not os.path.exists(target):
         return None
@@ -219,8 +220,8 @@ def run_heartbeat_pulse(force: bool = False) -> dict:
     sec_since_user = get_seconds_since_last_user_message()
     if not force and sec_since_user < 1200:
         mins = int(sec_since_user // 60)
-        logger.info(f"Heartbeat skipped: Harold actively messaged HARVIS {mins}m ago (<20m ago).")
-        return {"spoken": False, "reason": f"Harold active in chat ({mins}m ago)"}
+        logger.info(f"Heartbeat skipped: user actively messaged HARVIS {mins}m ago (<20m ago).")
+        return {"spoken": False, "reason": f"User active in chat ({mins}m ago)"}
 
     ctx = collect_context()
     logger.info(f"Running HARVIS heartbeat pulse... (Hours since last: {ctx['hours_since_last_message']})")
@@ -277,7 +278,7 @@ or
 Decide strictly in JSON: Should HARVIS speak right now?"""
 
     try:
-        res = call_omniroute([{"role": "user", "content": prompt}], system_prompt=system_prompt, enable_tools=False, model="auto/smart:pro")
+        res = call_omniroute([{"role": "user", "content": personalize(prompt)}], system_prompt=personalize(system_prompt), enable_tools=False, model="auto/smart:pro")
         text_out = (res.get("content") or "").strip()
 
         # Extract JSON substring using regex
@@ -295,7 +296,7 @@ Decide strictly in JSON: Should HARVIS speak right now?"""
             logger.info(f"Heartbeat DECIDED TO SPEAK: '{msg_text}' (Reason: {decision.get('reason')})")
 
             # 1. Dispatch to Telegram
-            chat_ids = TELEGRAM_ALLOWED_USERS or [8782443889]
+            chat_ids = TELEGRAM_ALLOWED_USERS
             tg_sent = False
             for cid in chat_ids:
                 if send_telegram_message(str(cid), msg_text):

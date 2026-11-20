@@ -68,7 +68,7 @@ def _extract_location(query: str) -> str:
 
     # Possessive / vague user-reference phrases → auto-detect
     import re as _re
-    if _re.search(r"\b(harold|user|my|harold'?s)\b.{0,20}\blocation\b", location, _re.IGNORECASE):
+    if _re.search(r"\b(user|my)\b.{0,20}\blocation\b", location, _re.IGNORECASE):
         return ""
 
     location = re.sub(r"^(?:what(?:'s| is)\s+)?(?:the\s+)?", "", location, flags=re.IGNORECASE)

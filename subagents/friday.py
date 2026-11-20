@@ -96,7 +96,7 @@ def clean_disk_and_cache() -> dict:
         # Clear temp files in /tmp/harvis-*
         temp_cleaned = 0
         for item in os.listdir("/tmp"):
-            if item.startswith("harvis-") or item.startswith("byteai-"):
+            if item.startswith("harvis-"):
                 fp = os.path.join("/tmp", item)
                 try:
                     if os.path.isfile(fp):
