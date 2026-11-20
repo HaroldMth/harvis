@@ -534,7 +534,7 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
         }
 
         try:
-            res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+            res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
             res["routed_model"] = model
             res["account"] = login
             if tried_accounts:
@@ -549,7 +549,7 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
                 if matching and matching["apiKey"] != key:
                     headers["Authorization"] = f"Bearer {matching['apiKey']}"
                     try:
-                        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=30)
+                        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
                         res["routed_model"] = model
                         res["account"] = login
                         if tried_accounts:
@@ -600,7 +600,7 @@ def call_openai_compatible(url, headers, payload, stream_callback=None, timeout=
     # `timeout` was used as connect AND read limit. A slow first token or a long tool-call
     # payload (a whole file in one call) then failed over mid-answer. Keep connect short, read long.
     if isinstance(timeout, (int, float)):
-        timeout = (min(10, timeout), max(timeout, 120))
+        timeout = (min(20, timeout), max(timeout, 120))
     """Generic OpenAI SSE streaming wrapper supporting real-time token streaming and tool calls."""
     use_stream = stream_callback is not None
     payload["stream"] = use_stream

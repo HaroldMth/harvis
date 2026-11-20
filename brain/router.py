@@ -76,8 +76,10 @@ def _status(name, ok):
         _BREAKER.pop(name, None)
     else:
         fails = _BREAKER.get(name, {}).get("fails", 0) + 1
-        _BREAKER[name] = {"fails": fails,
-                          "until": time.time() + min(BREAKER_MAX_SEC, BREAKER_BASE_SEC * 2 ** (fails - 1))}
+        # Primary models (dl_sol, dl_luna) get patience: don't lock them out on 1 transient hiccup
+        cooldown_threshold = 2 if name in ("dl_sol", "dl_luna") else 1
+        until = time.time() + min(BREAKER_MAX_SEC, BREAKER_BASE_SEC * 2 ** (fails - cooldown_threshold)) if fails >= cooldown_threshold else 0
+        _BREAKER[name] = {"fails": fails, "until": until}
 
 
 def _usable(chain):

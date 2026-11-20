@@ -228,6 +228,34 @@ class ChatIO:
         except Exception:
             pass
 
+    async def delete_many(self, bot, chat_id, message_ids):
+        """Delete many messages with one API call per 100 (deleting one by one at the 1/second
+        chat limit took ~20s for 20 messages). Bots may delete incoming messages in private chats
+        only; messages older than 48h cannot be deleted. Failures are never fatal."""
+        ids = [i for i in dict.fromkeys(message_ids) if i]
+        for mid in ids:
+            self._pending.pop(mid, None)
+            self._gone.add(mid)
+        for n in range(0, len(ids), 100):
+            batch = ids[n:n + 100]
+            bulk_delete = getattr(bot, "delete_messages", None)
+            if bulk_delete is None:
+                for mid in batch[:15]:
+                    try:
+                        await self._call(lambda m=mid: bot.delete_message(chat_id, m))
+                    except Exception as e:
+                        logger.warning(f"message {mid} delete failed: {e}")
+                continue
+            try:
+                await self._call(lambda b=batch: bulk_delete(chat_id, b))
+            except Exception as e:
+                logger.info(f"bulk delete failed ({e}); deleting individually, at most 15")
+                for mid in batch[:15]:
+                    try:
+                        await self._call(lambda m=mid: bot.delete_message(chat_id, m))
+                    except Exception as individual_error:
+                        logger.warning(f"message {mid} delete failed: {individual_error}")
+
     async def drain(self, timeout: float = 30.0):
         """Wait for scheduled edits to finish."""
         tasks = [t for t in self._tasks.values() if not t.done()]
@@ -236,6 +264,45 @@ class ChatIO:
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout)
             except asyncio.TimeoutError:
                 pass
+
+
+class LiveBubble:
+    """A message that is created in the background and updated without ever blocking the caller.
+    Used for one-bubble-per-command: the agent loop creates it and moves on; the send happens when
+    the chat's rate limiter allows; updates that arrive before the message exists are applied as
+    soon as it does (newest wins); after seal() later updates are ignored, so a late live update
+    can never overwrite the final result."""
+
+    def __init__(self, io: "ChatIO", anchor, html: str, markup=None):
+        self.io, self.msg = io, None
+        self.html, self.markup, self.sealed = html, markup, False
+        self._sent_html = None
+        self._task = asyncio.get_running_loop().create_task(self._create(anchor))
+
+    async def _create(self, anchor):
+        first = self.html
+        self.msg = await self.io.send(anchor, first, self.markup)
+        self._sent_html = first
+        if self.msg is not None and (self.html != first):
+            self.io.edit(self.msg, self.html, self.markup)
+
+    def update(self, html: str, markup=None, final: bool = False):
+        if self.sealed:
+            return
+        self.html, self.markup = html, markup
+        if final:
+            self.sealed = True
+        if self.msg is not None:
+            self.io.edit(self.msg, html, markup)
+
+    async def wait(self):
+        """Wait until the message has actually been sent (its id is known)."""
+        await asyncio.gather(self._task, return_exceptions=True)
+        return self.msg
+
+    @property
+    def message_id(self):
+        return getattr(self.msg, "message_id", None)
 
 
 _IOS = {}

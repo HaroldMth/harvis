@@ -35,6 +35,9 @@ PREFIX_CHARS = _int("PREFIX_CHARS", 8000)
 KEEP_RECENT_OBS = _int("KEEP_RECENT_OBS", 2)
 OLD_OBS_CHARS = _int("OLD_OBS_CHARS", 400)
 
+# --- Text-only replies while work is unfinished: how many times in a row to push the agent on ---
+MAX_NUDGES = _int("MAX_NUDGES", 2)       # 0 = never; a plain-text reply then always ends the task
+
 # --- Engine failures: retry the whole provider chain before giving up ---
 ENGINE_RETRIES = _int("ENGINE_RETRIES", 3)
 ENGINE_RETRY_BACKOFF = _int("ENGINE_RETRY_BACKOFF", 3)  # seconds, multiplied by attempt number

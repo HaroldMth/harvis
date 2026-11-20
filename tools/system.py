@@ -1,5 +1,7 @@
+import contextvars
 import subprocess
 import sys
+import threading
 import os
 import shutil
 import logging
@@ -11,6 +13,8 @@ import threading
 
 from tools.session import graphical_env
 
+# Set by the harness around a shell_exec call: {"on_output": fn(text), "cancel_event": threading.Event}.
+STREAM_HOOKS = contextvars.ContextVar("harvis_stream_hooks", default=None)
 # Tracks running foreground subprocesses so they can be aborted immediately on stop
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS = set()
@@ -333,62 +337,123 @@ def shell_exec(cmd: str = None, command: str = None, timeout: int = None, is_dae
         except Exception as e:
             return {"success": False, "error": f"Failed to start background command: {e}"}
 
-    # 5. Foreground Process Execution with Process Group Isolation & Pipe Decoupling
+    # 5. Foreground execution: process-group isolation, optional live output and cancellation.
+    # The harness passes `on_output` / `cancel_event` through STREAM_HOOKS (not as tool arguments), so
+    # the model never sees them. Without hooks this behaves exactly as before.
+    hooks = STREAM_HOOKS.get() or {}
     try:
-        proc = subprocess.Popen(
-            cmd_processed,
-            shell=True,
-            stdin=subprocess.DEVNULL,   # Prevent child processes from holding stdin open
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=run_dir,
-            env=graphical_env(),
-            start_new_session=True,    # Create a new session so killing pgid cleans all children
-            executable="/bin/bash",
-        )
-        with _ACTIVE_PROCS_LOCK:
-            _ACTIVE_PROCS.add(proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=wait_time)
-            if proc.returncode == 0:
-                return {"success": True, "output": stdout or "(no output)"}
-            else:
-                return {"success": False, "output": stdout, "error": stderr, "code": proc.returncode}
-        except subprocess.TimeoutExpired:
-            # Cleanly terminate process group
-            try:
-                pgid = os.getpgid(proc.pid)
-                os.killpg(pgid, signal.SIGTERM)
-            except Exception:
-                proc.terminate()
-
-            try:
-                stdout, stderr = proc.communicate(timeout=2)
-            except subprocess.TimeoutExpired:
-                try:
-                    pgid = os.getpgid(proc.pid)
-                    os.killpg(pgid, signal.SIGKILL)
-                except Exception:
-                    proc.kill()
-                try:
-                    stdout, stderr = proc.communicate(timeout=2)
-                except Exception:
-                    stdout, stderr = "", ""
-
-            captured = (stdout or stderr or "").strip()
-            if captured:
-                return {
-                    "success": True,
-                    "timed_out": True,
-                    "output": f"[Command did not exit; killed after {wait_time}s. Output so far]:\n{captured}"
-                }
-            return {"success": False, "error": f"Command '{cmd}' timed out after {wait_time}s with no output."}
-        finally:
-            with _ACTIVE_PROCS_LOCK:
-                _ACTIVE_PROCS.discard(proc)
+        return _run_foreground(cmd, cmd_processed, run_dir, wait_time,
+                               kwargs.get("on_output") or hooks.get("on_output"),
+                               kwargs.get("cancel_event") or hooks.get("cancel_event"))
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def _run_foreground(cmd, cmd_processed, run_dir, wait_time, on_output=None, cancel_event=None):
+    proc = subprocess.Popen(
+        cmd_processed,
+        shell=True,
+        stdin=subprocess.DEVNULL,   # Prevent child processes from holding stdin open
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=run_dir,
+        env=graphical_env(),
+        start_new_session=True,    # Create a new session so killing pgid cleans all children
+        executable="/bin/bash",
+    )
+    with _ACTIVE_PROCS_LOCK:                 # so abort_active_processes() (the Stop button) can kill it instantly
+        _ACTIVE_PROCS.add(proc)
+    out_chunks, err_chunks, live = [], [], []
+    lock = threading.Lock()
+
+    def reader(pipe, sink):
+        try:
+            while True:
+                data = os.read(pipe.fileno(), 65536)
+                if not data:
+                    return
+                with lock:
+                    sink.append(data)
+                    live.append(data)       # arrival order, for the live view
+        except Exception:
+            pass
+
+    threads = [threading.Thread(target=reader, args=(proc.stdout, out_chunks), daemon=True),
+               threading.Thread(target=reader, args=(proc.stderr, err_chunks), daemon=True)]
+    for t in threads:
+        t.start()
+
+    def kill(sig):
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except Exception:
+            try:
+                proc.send_signal(sig)
+            except Exception:
+                pass
+
+    def text_of(chunks):
+        with lock:
+            return b"".join(chunks).decode("utf-8", errors="replace")
+
+    deadline = time.monotonic() + wait_time
+    last_emit, emitted_len = 0.0, 0
+    timed_out = cancelled = False
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        if time.monotonic() > deadline:
+            timed_out = True
+            break
+        if on_output and time.monotonic() - last_emit >= 0.4:
+            with lock:
+                n = sum(len(c) for c in live)
+            if n != emitted_len:
+                emitted_len, last_emit = n, time.monotonic()
+                try:
+                    on_output(text_of(live)[-6000:])
+                except Exception:
+                    pass
+        time.sleep(0.05)
+
+    if cancelled or timed_out:
+        kill(signal.SIGTERM)
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            kill(signal.SIGKILL)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+    for t in threads:                       # a background job holding the pipe must not hang us
+        t.join(0.25)
+    stdout, stderr = text_of(out_chunks), text_of(err_chunks)
+    if on_output:
+        try:
+            on_output(text_of(live)[-6000:])
+        except Exception:
+            pass
+
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_PROCS.discard(proc)
+    # killed from outside (abort_active_processes) while the user had asked to cancel
+    if not cancelled and cancel_event is not None and cancel_event.is_set() and (proc.returncode or 0) < 0:
+        cancelled = True
+    if cancelled:
+        return {"success": False, "cancelled": True, "output": stdout,
+                "error": "Cancelled by the user; the command was killed."}
+    if timed_out:
+        captured = (stdout or stderr or "").strip()
+        if captured:
+            return {"success": True, "timed_out": True,
+                    "output": f"[Command did not exit; killed after {wait_time}s. Output so far]:\n{captured}"}
+        return {"success": False, "error": f"Command '{cmd}' timed out after {wait_time}s with no output."}
+    if proc.returncode == 0:
+        return {"success": True, "output": stdout or "(no output)"}
+    return {"success": False, "output": stdout, "error": stderr, "code": proc.returncode}
+
 
 def file_op(action: str, path: str, content: str = None, destination: str = None):
     path = os.path.abspath(os.path.expanduser(path))

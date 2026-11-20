@@ -56,6 +56,9 @@ STATE_FILE = HARVIS_DIR / "STATE.md"
 # Logs
 HARVIS_LOGS = HARVIS_DIR / "logs"
 
+# Plans
+HARVIS_PLANS = HARVIS_DIR / "plans"
+
 # Plugins (future)
 HARVIS_PLUGINS = HARVIS_DIR / "plugins"
 
@@ -66,12 +69,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def ensure_dirs():
     """Create all ~/.harvis subdirectories if they don't exist yet."""
     for d in (
+        HARVIS_DIR,
         HARVIS_HOME,
         HARVIS_PROJECTS,
         HARVIS_DOWNLOADS,
         HARVIS_TMP,
         HARVIS_SESSIONS,
         HARVIS_LOGS,
+        HARVIS_PLANS,
         HARVIS_PLUGINS,
     ):
         d.mkdir(parents=True, exist_ok=True)

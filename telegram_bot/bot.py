@@ -37,6 +37,7 @@ if PROJECT_ROOT not in sys.path:
 from brain.router import ask, complete, detect_images_in_prompt, prepare_vision_request
 from brain.modes import parse_slash, switch_message, status_message, DEFAULT_MODE, get_engine
 from brain.harness import HarnessRunner
+from brain import planner
 from brain.paths import HARVIS_HOME, ensure_dirs
 from tools.registry import dispatch
 from tools.system import abort_active_processes
@@ -217,6 +218,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• <code>/sessioninfo</code> view session details & notes\n"
         "• <code>/general</code> return to general scratchpad\n\n"
         "<b>Commands</b>\n"
+        "• <code>/plan &lt;task&gt;</code> architect an execution plan (.md) before starting\n"
         "• <code>/fast</code> run a quick query on the fast engine\n"
         "• <code>/mode</code> show the active engine\n"
         "• <code>/stop</code> abort the current run and clear the queue (new messages while I work are queued, not cancelling)\n"
@@ -438,6 +440,7 @@ import threading
 
 ACTIVE_CANCELS: dict[int, threading.Event] = {}
 ACTIVE_COMMAND_CANCELS: dict[int, dict[str, threading.Event]] = {}
+PENDING_PLANS: dict[int, str] = {}  # user_id -> plan_id
 
 # ─── Mode System ──────────────────────────────────────────────────────────────
 # Modes: "think" | "fast" | "normal"
@@ -758,6 +761,51 @@ async def mode_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     await send_html(update.message, ui.md_to_html(status_message(mode), legacy=True))
 
 
+async def plan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle /plan <task or goal>."""
+    user = update.effective_user
+    if not is_user_allowed(user.id, user.username):
+        return
+
+    args_text = " ".join(context.args).strip() if context.args else ""
+    if not args_text:
+        await update.message.reply_text(
+            "📋 <b>HARVIS Autonomous Planner:</b>\n\n"
+            "Generate an architectural plan before starting any multi-step task.\n\n"
+            "<b>Usage:</b> <code>/plan &lt;task or feature description&gt;</code>\n"
+            "<i>Example:</i> <code>/plan add voice note support to telegram bot</code>",
+            parse_mode=ParseMode.HTML
+        )
+        return
+
+    io = tio.get_io(getattr(update.message, "chat_id", 0))
+    status_msg = await io.send(update.message, "🧠 <b>Analyzing goal & drafting implementation plan…</b>")
+
+    active_sid = get_active_session(user.id)
+    cwd = None
+    if active_sid and active_sid != "general":
+        info = get_session_info(active_sid)
+        if info and info.get("active_dir") and os.path.isdir(info["active_dir"]):
+            cwd = info["active_dir"]
+
+    try:
+        plan = await asyncio.to_thread(planner.generate_plan, args_text, active_dir=cwd)
+        PENDING_PLANS[user.id] = plan["id"]
+        plan_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📄 Get Full Plan (.md)", callback_data=f"plan_doc_{plan['id']}")],
+            [
+                InlineKeyboardButton("🚀 Proceed", callback_data=f"plan_run_{plan['id']}"),
+                InlineKeyboardButton("🛑 Cancel", callback_data=f"plan_cancel_{plan['id']}")
+            ]
+        ])
+        await io.delete(status_msg)
+        await io.send(update.message, planner.format_telegram_summary(plan), reply_markup=plan_kb, patient=True)
+    except Exception as e:
+        logger.error(f"Plan generation failed: {e}", exc_info=True)
+        await io.delete(status_msg)
+        await io.send(update.message, f"❌ <b>Plan generation failed:</b> <code>{ui.esc(str(e)[:300])}</code>")
+
+
 # ─── Main Message Handler ─────────────────────────────────────────────────────
 
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -835,6 +883,48 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         snippet = full_output[:120].replace("\n", " ") if full_output else ""
         sess.history.append({"cmd": cmd, "exit_code": exit_code, "took": round(elapsed, 1), "snippet": snippet})
         return
+
+    # ── Interactive Plan Feedback ──────────────────────────────────────────────
+    if user.id in PENDING_PLANS:
+        if prompt_text.startswith("/"):
+            PENDING_PLANS.pop(user.id, None)
+        else:
+            pending_id = PENDING_PLANS[user.id]
+            plan = planner.get_plan(pending_id)
+            if plan and plan.get("status") == "pending_approval":
+                io = tio.get_io(getattr(update.message, "chat_id", 0))
+                status_msg = await io.send(update.message, "🧠 <b>Revising plan with your feedback…</b>")
+                try:
+                    active_sid = get_active_session(user.id)
+                    cwd = None
+                    if active_sid and active_sid != "general":
+                        info = get_session_info(active_sid)
+                        if info and info.get("active_dir") and os.path.isdir(info["active_dir"]):
+                            cwd = info["active_dir"]
+
+                    revised = await asyncio.to_thread(
+                        planner.generate_plan,
+                        plan["task_prompt"],
+                        active_dir=cwd,
+                        feedback=prompt_text,
+                        existing_plan_id=pending_id
+                    )
+                    PENDING_PLANS[user.id] = revised["id"]
+                    plan_kb = InlineKeyboardMarkup([
+                        [InlineKeyboardButton("📄 Get Full Plan (.md)", callback_data=f"plan_doc_{revised['id']}")],
+                        [
+                            InlineKeyboardButton("🚀 Proceed", callback_data=f"plan_run_{revised['id']}"),
+                            InlineKeyboardButton("🛑 Cancel", callback_data=f"plan_cancel_{revised['id']}")
+                        ]
+                    ])
+                    await io.delete(status_msg)
+                    await io.send(update.message, planner.format_telegram_summary(revised), reply_markup=plan_kb, patient=True)
+                    return
+                except Exception as e:
+                    logger.error(f"Plan revision failed: {e}", exc_info=True)
+                    await io.delete(status_msg)
+                    await io.send(update.message, f"⚠️ Failed to revise plan: {ui.esc(str(e))}")
+                    return
 
     # ── Normal HARVIS mode ─────────────────────────────────────────────────────
     parsed = parse_slash(prompt_text)
@@ -932,7 +1022,7 @@ async def submit_query(update, context, prompt_text, mode="normal", **kw):
         QUEUES.pop(uid, None)
 
 
-async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE, prompt_text: str, is_thinking_mode: bool = False, mode: str = "normal", model_override: str = None):
+async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE, prompt_text: str, is_thinking_mode: bool = False, mode: str = "normal", model_override: str = None, initial_plan: str = None):
     """Core chat pipeline. The agent never waits on Telegram: progress is handed to ChatIO,
     which rate-limits, coalesces edits and waits out flood control."""
     user = update.effective_user
@@ -1101,7 +1191,8 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             mode=mode,
             engine=engine,
             system_prompt=TELEGRAM_SYSTEM_PROMPT,
-            history_prefix=prefix
+            history_prefix=prefix,
+            initial_plan=initial_plan
         )
 
         set_harvis_busy(True)
@@ -1214,9 +1305,13 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         # Keep the final answer and its Step log button. Remove transient per-command bubbles
         # only after the answer has been delivered, so the chat ends on HARVIS's response.
         if command_bubbles:
-            messages = [await item["bubble"].wait() for item in command_bubbles.values()]
-            await asyncio.gather(*(io.delete(m) for m in messages if m is not None),
-                                 return_exceptions=True)
+            try:
+                messages = [await item["bubble"].wait() for item in command_bubbles.values()]
+                ids = [m.message_id for m in messages if m is not None]
+                if ids and update.effective_chat:
+                    await io.delete_many(update.effective_chat.bot, update.effective_chat.id, ids)
+            except Exception as e:
+                logger.warning(f"command bubble cleanup failed: {e}")
         await io.delete(status_msg)
 
     except Exception as e:
@@ -1226,6 +1321,14 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         io.discard(status_msg)
         await io.send(update.message, f"❌ <b>Something went wrong:</b> <code>{ui.esc(str(e)[:300])}</code>\n"
                                       f"Say 'continue' and I'll pick up from my task file.", patient=True)
+        if command_bubbles:
+            try:
+                messages = [await item["bubble"].wait() for item in command_bubbles.values()]
+                ids = [m.message_id for m in messages if m is not None]
+                if ids and update.effective_chat:
+                    await io.delete_many(update.effective_chat.bot, update.effective_chat.id, ids)
+            except Exception:
+                pass
         await io.delete(status_msg)
     finally:
         if tick_task:
@@ -1241,6 +1344,74 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
 
     data = query.data
+    if data.startswith("plan_doc_"):
+        plan_id = data.replace("plan_doc_", "")
+        plan = planner.get_plan(plan_id)
+        if not plan:
+            await query.answer("Plan not found.", show_alert=True)
+            return
+        await query.answer()
+        plan_path = plan.get("plan_file")
+        if plan_path and os.path.exists(plan_path):
+            with open(plan_path, "rb") as f:
+                await query.message.reply_document(
+                    f,
+                    filename=f"{plan.get('plan_type', 'PLAN')}.md",
+                    caption=f"📄 <b>{ui.esc(plan.get('title', 'Plan'))}</b>\n<code>{ui.esc(plan_path)}</code>",
+                    parse_mode=ParseMode.HTML
+                )
+        else:
+            await query.message.reply_text("⚠️ Plan file not found on disk.")
+        return
+
+    if data.startswith("plan_cancel_"):
+        plan_id = data.replace("plan_cancel_", "")
+        planner.update_plan_status(plan_id, "cancelled")
+        if query.from_user.id in PENDING_PLANS:
+            PENDING_PLANS.pop(query.from_user.id, None)
+        plan = planner.get_plan(plan_id)
+        title = plan.get("title", "Plan") if plan else "Plan"
+        await query.answer("Plan cancelled.")
+        await _safe_edit(
+            query.message,
+            f"🛑 <b>Plan Cancelled:</b> {ui.esc(title)}\n"
+            f"<i>No code was changed and no commands were executed.</i>"
+        )
+        return
+
+    if data.startswith("plan_run_"):
+        plan_id = data.replace("plan_run_", "")
+        plan = planner.get_plan(plan_id)
+        if not plan:
+            await query.answer("Plan not found.", show_alert=True)
+            return
+        planner.update_plan_status(plan_id, "approved")
+        if query.from_user.id in PENDING_PLANS:
+            PENDING_PLANS.pop(query.from_user.id, None)
+        await query.answer("🚀 Plan approved! Executing...")
+        await _safe_edit(
+            query.message,
+            f"📋 <b>{ui.esc(plan.get('plan_type', 'PLAN'))}: {ui.esc(plan.get('title', ''))}</b>\n\n"
+            f"✅ <b>Approved by Harold. Starting execution now…</b>"
+        )
+        task_prompt = plan.get("task_prompt", "")
+        full_md = plan.get("full_markdown", "")
+        mode = USER_MODES.get(query.from_user.id, DEFAULT_MODE)
+
+        fake_update = update
+        if update.message is None and query.message is not None:
+            class UpdateWrapper:
+                def __init__(self, orig_update, message):
+                    self._orig = orig_update
+                    self.message = message
+                    self.effective_user = orig_update.effective_user
+                    self.effective_chat = orig_update.effective_chat
+                def __getattr__(self, item):
+                    return getattr(self._orig, item)
+            fake_update = UpdateWrapper(update, query.message)
+
+        await submit_query(fake_update, context, task_prompt, mode=mode, initial_plan=full_md)
+        return
     if data.startswith("stop_cmd_"):
         try:
             _, _, owner_id, call_id = data.split("_", 3)
@@ -1510,6 +1681,7 @@ def main():
     app.add_handler(CommandHandler("sessioninfo", sessioninfo_command))
     app.add_handler(CommandHandler("general", general_command))
     app.add_handler(CommandHandler("g", general_command))
+    app.add_handler(CommandHandler("plan", plan_command))
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", start_command))
     app.add_handler(CommandHandler("reset", reset_command))

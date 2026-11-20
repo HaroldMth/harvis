@@ -148,12 +148,20 @@ def test_budget_stop_tells_user_how_to_resume_and_saves_trace_pointer(env, monke
     assert "trace.jsonl" in env[-1][1]
 
 
-def test_many_steps_cost_few_api_calls(env, monkeypatch):
-    """The agent must not generate Telegram traffic per step: 25 tool steps => a handful of calls."""
+def test_non_command_steps_generate_no_telegram_traffic_per_step(env, monkeypatch):
+    """Reads/searches only show in the task bubble: 25 of them cost a handful of calls, not 25+."""
+    monkeypatch.setattr(tio, "get_io", lambda cid: tio.ChatIO(gap=0.05, margin=0.0))
+    script = [call("read_file", path=f"f{i}") for i in range(25)] + [call("finish", success=True, summary="done")]
+    tg, _ = run(script, env, monkeypatch)
+    assert tg.n <= 10, f"{tg.n} Telegram API calls for 25 non-command steps"
+
+
+def test_each_command_costs_a_bounded_number_of_calls(env, monkeypatch):
+    """One bubble per command (send + sealing edit + cleanup) - bounded, never growing with output."""
     monkeypatch.setattr(tio, "get_io", lambda cid: tio.ChatIO(gap=0.05, margin=0.0))
     script = [call("shell_exec", cmd=f"ls {i}") for i in range(25)] + [call("finish", success=True, summary="done")]
     tg, _ = run(script, env, monkeypatch)
-    assert tg.n <= 10, f"{tg.n} Telegram API calls for a 25-step run"
+    assert tg.n <= 3 * 25 + 8, f"{tg.n} Telegram API calls for 25 commands"
 
 
 def test_flood_control_delays_but_never_loses_or_duplicates_the_answer(env, monkeypatch):

@@ -315,7 +315,7 @@ def _default_engine(history, *, system_prompt, mode, stream_callback, extra_tool
 class HarnessRunner:
     def __init__(self, task_id: str = None, session_id: str = None, user_id: str = None,
                  mode: str = "normal", engine=None, system_prompt: str = None,
-                 history_prefix: list = None):
+                 history_prefix: list = None, initial_plan: str = None):
         """engine: callable(history, *, system_prompt, mode, stream_callback, extra_tools) -> dict | None.
         system_prompt: persona/context placed before the harness prompt.
         history_prefix: earlier chat messages ({"role","content"}) the agent should know about."""
@@ -327,6 +327,8 @@ class HarnessRunner:
         self.persona = system_prompt
         self.history_prefix = list(history_prefix or [])
         self.task_mgr = TaskManager(self.task_id, session_id=self.session_id, user_id=self.user_id)
+        if initial_plan:
+            self.task_mgr.update_plan(initial_plan)
         self.model_switches = []
         self.last_model = None
         self.last_account = None

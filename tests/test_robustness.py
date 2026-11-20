@@ -268,6 +268,18 @@ def test_every_model_call_records_prompt_size_and_duration(monkeypatch, tmp_path
     assert recs[1]["prompt_chars"] > recs[0]["prompt_chars"]
 
 
+def test_an_exhausted_generator_engine_ends_the_task_instead_of_hanging_it(monkeypatch, tmp_path):
+    def engine(history, **k):
+        raise StopIteration
+
+    monkeypatch.setattr(harness, "dispatch", lambda n, a: {"success": True, "output": "ok"})
+    monkeypatch.setattr(harness.settings, "ENGINE_RETRIES", 1)
+    r = harness.HarnessRunner(task_id="t", engine=engine)
+    r.task_mgr = TaskManager("t", tasks_dir=str(tmp_path))
+    res = asyncio.run(asyncio.wait_for(r.run("goal"), 10))
+    assert res["status"] == "provider_error"
+
+
 def test_task_file_block_is_capped_so_it_cannot_regrow_the_prompt(tmp_path):
     tm = TaskManager("t", tasks_dir=str(tmp_path))
     tm.update_plan("# Goal\n" + "- [ ] step\n" * 5000)

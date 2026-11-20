@@ -169,7 +169,7 @@ def test_agent_writes_and_sees_its_own_task_file(monkeypatch, tmp_path):
 
 def test_task_file_reaches_system_prompt_every_turn(monkeypatch, tmp_path):
     prompts = []
-    script = iter([call("update_task", content="# Goal\n- [ ] REMEMBER-ME"), text("ok")])
+    script = iter([call("update_task", content="# Goal\n- [x] REMEMBER-ME"), text("ok")])
 
     def engine(history, **k):
         prompts.append(k["system_prompt"])
@@ -311,3 +311,60 @@ def test_daemon_mode_denies_destructive_by_default(monkeypatch):
     assert sysmod.request_confirmation("rm something") is False
     monkeypatch.setenv("HARVIS_AUTO_APPROVE", "1")
     assert sysmod.request_confirmation("rm something") is True
+
+
+# ── text-only replies while the task file still has open items ───────────────
+
+PLAN = call("update_task", content="# Goal\n- [x] a\n- [ ] b\n- [ ] c")
+
+
+def test_narration_with_open_items_is_nudged_then_accepted_after_the_cap(monkeypatch, tmp_path):
+    res, seen = run_scripted(monkeypatch, tmp_path, [
+        PLAN, text("I'm on it."), text("Still working."), text("Okay, that's everything I can do.")])
+    assert res["status"] == "answered" and res["output"].startswith("Okay")
+    assert len(seen) == 4                                      # 2 nudges, then the 3rd text ends it (cap = 2)
+    assert "2 unchecked item(s)" in str(seen[2][-1]["content"])    # the nudge names how much is still open
+
+
+def test_a_question_to_the_user_is_never_nudged(monkeypatch, tmp_path):
+    res, seen = run_scripted(monkeypatch, tmp_path, [PLAN, text("Which database should I use?")])
+    assert res["status"] == "answered" and len(seen) == 2
+
+
+def test_no_plan_and_no_promise_means_a_plain_answer_ends_immediately(monkeypatch, tmp_path):
+    res, seen = run_scripted(monkeypatch, tmp_path, [text("Paris.")])
+    assert res["status"] == "answered" and len(seen) == 1
+
+
+def test_a_promise_without_a_plan_is_nudged_once_to_actually_do_it(monkeypatch, tmp_path):
+    res, seen = run_scripted(monkeypatch, tmp_path, [text("I'm on it!"), call("shell_exec", cmd="ls"), text("Done.")])
+    assert res["status"] == "answered" and res["output"] == "Done." and len(seen) == 3
+
+
+def test_a_real_tool_call_resets_the_nudge_counter(monkeypatch, tmp_path):
+    res, seen = run_scripted(monkeypatch, tmp_path, [
+        PLAN, text("on it"), text("on it"),                       # 2 nudges used
+        call("shell_exec", cmd="ls"),                             # progress: counter resets
+        text("on it"), text("on it"), text("really done")])       # 2 more nudges are allowed again
+    assert res["output"] == "really done" and len(seen) == 7
+
+
+def test_nudging_can_be_turned_off(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "MAX_NUDGES", 0)
+    res, seen = run_scripted(monkeypatch, tmp_path, [PLAN, text("I'm on it.")])
+    assert res["status"] == "answered" and len(seen) == 2
+
+
+def test_nudging_still_works_when_steps_are_unlimited(monkeypatch, tmp_path):
+    """The old code silently capped nudging at step 20 whenever MAX_STEPS was 0 (unlimited)."""
+    monkeypatch.setattr(settings, "MAX_STEPS", 0)
+    all_done = call("update_task", content="# Goal\n- [x] a\n- [x] b\n- [x] c")
+    script = [PLAN] + [call("shell_exec", cmd=f"ls {i}") for i in range(30)] + [text("on it"), all_done, text("done")]
+    res, seen = run_scripted(monkeypatch, tmp_path, script)
+    assert res["output"] == "done" and len(seen) == len(script)
+
+
+def test_nudging_stops_at_the_step_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "MAX_STEPS", 3)
+    res, _ = run_scripted(monkeypatch, tmp_path, [PLAN, text("on it"), text("on it"), text("on it")])
+    assert res["status"] in ("answered", "step_limit_reached")
