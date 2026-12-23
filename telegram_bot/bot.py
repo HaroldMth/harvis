@@ -14,6 +14,7 @@ import logging
 import re
 import base64
 import io
+import tempfile
 import uuid
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -28,6 +29,7 @@ from telegram.ext import (
 )
 import telegram_bot.tg_ui as ui
 import telegram_bot.tg_io as tio
+from audio import elevenlabs
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +43,7 @@ from brain import planner
 from brain.paths import HARVIS_HOME, ensure_dirs
 from tools.registry import dispatch
 from tools.system import abort_active_processes
+from tools.plugins import telegram_ask
 from subagents.runner import spawn_subagent
 from db.store import (
     clear_session, get_history, save_message, set_harvis_busy,
@@ -145,6 +148,9 @@ SESSION & WORKSPACE MANAGEMENT:
 - Always generate sharp, descriptive 3-5 word titles (e.g. "YouTube Downloader APK", "Phone Calling Backend").
 - You can manage sessions autonomously using `session_manager`."""
 
+from brain.prompts import PERSONAL_AGENT_SYSTEM_PROMPT  # noqa: E402
+TELEGRAM_SYSTEM_PROMPT = f"{TELEGRAM_SYSTEM_PROMPT}\n\n{PERSONAL_AGENT_SYSTEM_PROMPT}"
+
 # ─── Helper: strip JSX artifacts if they slip through ────────────────────────
 # Only fences that are clearly desktop-UI React components are removed. Ordinary JavaScript,
 # TypeScript or JSON the user asked for must be delivered untouched.
@@ -196,6 +202,129 @@ def is_user_allowed(user_id: int, username: str = "") -> bool:
     return False
 
 
+# ─── Attachment cards ────────────────────────────────────────────────────────
+
+_attachment_bot = None
+_attachment_loop = None
+_attachment_futures: dict = {}
+
+
+def _bind_attachment_loop(bot_obj, loop) -> None:
+    global _attachment_bot, _attachment_loop
+    if bot_obj is not None:
+        _attachment_bot = bot_obj
+    if loop is not None:
+        _attachment_loop = loop
+
+
+def register_attachment_sink(app) -> None:
+    """Let harvis_send_attachment push cards into the live Telegram bot."""
+    global _attachment_bot, _attachment_loop
+    _attachment_bot = app.bot
+    try:
+        _attachment_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _attachment_loop = None
+
+    async def _post_init(application) -> None:
+        _bind_attachment_loop(application.bot, asyncio.get_running_loop())
+
+    prev_post_init = getattr(app, "post_init", None)
+
+    async def _combined_post_init(application) -> None:
+        if prev_post_init is not None:
+            res = prev_post_init(application)
+            if asyncio.iscoroutine(res):
+                await res
+        await _post_init(application)
+
+    try:
+        app.post_init = _combined_post_init
+    except Exception:
+        pass
+
+    def sink(record):
+        chat_id = (record.get("origin") or {}).get("chat_id")
+        loop = _attachment_loop
+        if chat_id is None or loop is None or loop.is_closed():
+            logger.warning("attachment sink skipped: chat_id=%r loop=%r", chat_id, loop)
+            return
+        fut = asyncio.run_coroutine_threadsafe(_send_attachment_card(chat_id, record), loop)
+        _attachment_futures.setdefault(int(chat_id), []).append(fut)
+
+    from brain.attachments import set_surface_sink
+    set_surface_sink(sink)
+
+
+async def _drain_attachment_futures(chat_id) -> None:
+    """Wait for any in-flight attachment sends for chat_id before finalizing the turn."""
+    if chat_id is None:
+        return
+    try:
+        key = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    futs = _attachment_futures.pop(key, [])
+    for fut in futs:
+        try:
+            await asyncio.wrap_future(fut)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("attachment send future failed: %s", exc)
+
+
+async def _send_attachment_card(chat_id, record) -> None:
+    buttons = []
+    for i, btn in enumerate(record.get("buttons") or []):
+        buttons.append([InlineKeyboardButton(btn["label"][:60], callback_data=f"att:{record['id']}:{i}")])
+    markup = InlineKeyboardMarkup(buttons) if buttons else None
+    title_html = ui.esc(record.get("title", "")[:120])
+    summary_html = ui.esc(record.get("summary", "")[:700])
+    caption = f"📎 <b>{title_html}</b>" + (f"\n{summary_html}" if summary_html else "")
+    if len(caption) > 1000:
+        caption = caption[:997] + "…"
+    if _attachment_bot is None:
+        return
+    kind = record.get("kind") or ""
+    path = record["file_path"]
+    try:
+        if kind == "image":
+            try:
+                with open(path, "rb") as fh:
+                    await _attachment_bot.send_photo(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+                return
+            except Exception as photo_exc:
+                logger.warning("send_photo failed (%s), falling back to document", photo_exc)
+        with open(path, "rb") as fh:
+            if kind == "audio":
+                await _attachment_bot.send_audio(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+            elif kind == "video":
+                await _attachment_bot.send_video(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+            else:
+                await _attachment_bot.send_document(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("attachment card send failed: %s", exc)
+
+
+async def _run_attachment_action(update, context, query, att_id: str, idx: int, confirm: bool) -> None:
+    from brain.attachments import AttachmentError, dispatch_action
+    try:
+        res = dispatch_action(att_id, idx, confirm=confirm)
+    except AttachmentError as exc:
+        await query.answer(f"Action failed: {exc}", show_alert=True)
+        return
+    if res.get("needs_confirm"):
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Confirm", callback_data=f"attc:{att_id}:{idx}"),
+            InlineKeyboardButton("✖ Cancel", callback_data="noop"),
+        ]])
+        await query.answer()
+        await _safe_edit(query.message, f"⚠️ <b>Confirm action:</b> {ui.esc(res.get('label', ''))}", reply_markup=kb)
+        return
+    await query.answer("▶ Action sent")
+    await query.message.reply_text(f"▶ Action: {ui.esc(str(res.get('log', '')).replace('▶ Action: ', ''))}")
+    await submit_query(update, context, res["prompt"])
+
+
 # ─── Command Handlers ─────────────────────────────────────────────────────────
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -218,14 +347,15 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• <code>/sessioninfo</code> view session details & notes\n"
         "• <code>/general</code> return to general scratchpad\n\n"
         "<b>Commands</b>\n"
+        "• <code>/voice</code> toggle two-way ElevenLabs voice mode (works while tasks run in background)\n"
         "• <code>/plan &lt;task&gt;</code> architect an execution plan (.md) before starting\n"
         "• <code>/fast</code> run a quick query on the fast engine\n"
         "• <code>/mode</code> show the active engine\n"
-        "• <code>/stop</code> abort the current run and clear the queue (new messages while I work are queued, not cancelling)\n"
+        "• <code>/stop</code> abort the current run and clear the queue\n"
         "• <code>/reset</code> clear active session memory\n"
         "• <code>/shell</code> persistent bash shell mode (or <code>/shell &lt;cmd&gt;</code>)\n"
         "• <code>/health</code> system health audit\n\n"
-        "Just type anything to command HARVIS."
+        "Type or send a voice note anytime to command HARVIS."
     )
 
     keyboard = [
@@ -234,10 +364,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("➕ New Session", callback_data="cmd_new_session"),
         ],
         [
+            InlineKeyboardButton("🎙️ Voice Mode", callback_data="cmd_toggle_voice"),
             InlineKeyboardButton("🛡️ FRIDAY Health", callback_data="cmd_friday_health"),
-            InlineKeyboardButton("⚙️ EDITH Diagnostics", callback_data="cmd_edith_diag"),
         ],
-        [InlineKeyboardButton("🖥️ System Metrics", callback_data="cmd_health")],
+        [
+            InlineKeyboardButton("⚙️ EDITH Diagnostics", callback_data="cmd_edith_diag"),
+            InlineKeyboardButton("🖥️ System Metrics", callback_data="cmd_health"),
+        ],
     ]
 
     await send_html(update.message, welcome, InlineKeyboardMarkup(keyboard))
@@ -447,6 +580,46 @@ PENDING_PLANS: dict[int, str] = {}  # user_id -> plan_id
 USER_MODES: dict[int, str] = {}
 USER_MODELS: dict[int, str] = {}
 
+# Persistent two-way voice conversation mode (Telegram <-> ElevenLabs eleven_v3)
+VOICE_MODE_FILE = os.path.join(_HARVIS_HOME, "voice_mode.json")
+VOICE_PROGRESS_INITIAL_DELAY_SEC = 12.0
+VOICE_PROGRESS_COOLDOWN_SEC = 28.0
+
+
+def _load_voice_users() -> set[int]:
+    try:
+        if os.path.exists(VOICE_MODE_FILE):
+            data = json.loads(Path(VOICE_MODE_FILE).read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return {int(x) for x in data}
+    except Exception:
+        pass
+    return set()
+
+
+def _save_voice_users(users: set[int]) -> None:
+    try:
+        Path(VOICE_MODE_FILE).parent.mkdir(parents=True, exist_ok=True)
+        Path(VOICE_MODE_FILE).write_text(json.dumps(sorted(users)), encoding="utf-8")
+    except Exception as e:
+        logger.warning(f"Could not save voice mode state: {e}")
+
+
+VOICE_USERS: set[int] = _load_voice_users()
+
+
+def is_voice_mode(user_id: int) -> bool:
+    return int(user_id) in VOICE_USERS
+
+
+def set_voice_mode(user_id: int, enabled: bool) -> None:
+    uid = int(user_id)
+    if enabled:
+        VOICE_USERS.add(uid)
+    else:
+        VOICE_USERS.discard(uid)
+    _save_voice_users(VOICE_USERS)
+
 # ─── Shell Mode State ─────────────────────────────────────────────────────────
 import dataclasses
 
@@ -484,7 +657,7 @@ async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_user_allowed(user.id, user.username):
         return
 
-    dropped = len(QUEUES.pop(user.id, []))
+    dropped = len(QUEUES.pop(user.id, [])) + len(ACTIVE_STEERS.pop(user.id, []))
     cancel_evt = ACTIVE_CANCELS.get(user.id)
     extra = f" ({dropped} queued message{'s' if dropped != 1 else ''} dropped)" if dropped else ""
     abort_active_processes()
@@ -517,6 +690,80 @@ async def mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE, mode:
 async def fast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Run a fast one-shot query or switch to fast sprint engine."""
     await mode_command(update, context, "fast")
+
+
+def _voice_status_markup(enabled: bool) -> InlineKeyboardMarkup:
+    label = "🔇 Turn Voice Mode OFF" if enabled else "🎙️ Turn Voice Mode ON"
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data="cmd_toggle_voice")]])
+
+
+async def voice_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Toggle/control Telegram two-way voice mode powered by ElevenLabs eleven_v3."""
+    user = update.effective_user
+    if not is_user_allowed(user.id, user.username):
+        return
+
+    args_text = " ".join(context.args).strip() if context.args else ""
+    low = args_text.lower()
+    msg = update.effective_message
+
+    if low == "status":
+        enabled = is_voice_mode(user.id)
+        key_ok = "✅ Configured" if elevenlabs.load_elevenlabs_api_key() else "❌ Missing"
+        await send_html(
+            msg,
+            f"🎙️ <b>HARVIS Voice Mode:</b> {'🟢 ON' if enabled else '⚪ OFF'}\n"
+            f"• <b>TTS Model:</b> <code>{ui.esc(elevenlabs.DEFAULT_MODEL_ID)}</code>\n"
+            f"• <b>Voice ID:</b> <code>{ui.esc(elevenlabs.DEFAULT_VOICE_ID)}</code>\n"
+            f"• <b>ELEVENLABS_API_KEY:</b> {key_ok}\n"
+            f"• <b>Background Chat:</b> Steers active task &amp; replies live in voice",
+            reply_markup=_voice_status_markup(enabled),
+        )
+        return
+
+    if low in ("on", "start", "enable"):
+        enable = True
+    elif low in ("off", "stop", "disable"):
+        enable = False
+    elif not args_text:
+        enable = not is_voice_mode(user.id)
+    else:
+        # One-shot spoken query: /voice <prompt>
+        mode = USER_MODES.get(user.id, DEFAULT_MODE)
+        await submit_query(update, context, args_text, mode=mode, reply_in_voice=True)
+        return
+
+    set_voice_mode(user.id, enable)
+    if enable:
+        io_ctx = _io_for(msg)
+        greeting = (
+            "[warm, excited] Hey Harold! [soft chuckle] Voice mode is live on the new voice now... "
+            "[curious, playful] honestly feels way nicer already — [warmly] drop a voice note anytime, "
+            "even when I'm deep in a background task and we'll just talk right through it."
+        )
+        sent = await _send_voice_reply(
+            io_ctx,
+            msg,
+            greeting,
+            footer_html=(
+                f"\n\n🎙️ <b>Voice Mode ON</b> · <code>{elevenlabs.DEFAULT_MODEL_ID}</code> · "
+                f"<code>{elevenlabs.DEFAULT_VOICE_ID}</code>"
+            ),
+            markup=_voice_status_markup(True),
+        )
+        if not sent:
+            await send_html(
+                msg,
+                "🎙️ <b>Voice Mode ON</b> (ElevenLabs <code>eleven_v3</code>). "
+                "Send voice notes or text anytime — I'll speak back even while working in the background.",
+                reply_markup=_voice_status_markup(True),
+            )
+    else:
+        await send_html(
+            msg,
+            "🔇 <b>Voice Mode OFF.</b> Back to normal text replies.",
+            reply_markup=_voice_status_markup(False),
+        )
 
 
 # ─── Shell Mode ───────────────────────────────────────────────────────────────
@@ -659,14 +906,16 @@ async def exit_shell_mode(user_id: int, update: Update):
             pass
 
     # 3. Delete user's raw command messages to keep the chat clean
-    for msg_id in sess.user_msg_ids:
-        try:
-            await update.effective_chat.bot.delete_message(
-                chat_id=update.effective_chat.id,
-                message_id=msg_id
-            )
-        except Exception:
-            pass
+    tg_bot = _get_bot(update, None)
+    if tg_bot is not None and update.effective_chat is not None:
+        for msg_id in sess.user_msg_ids:
+            try:
+                await tg_bot.delete_message(
+                    chat_id=update.effective_chat.id,
+                    message_id=msg_id,
+                )
+            except Exception:
+                pass
 
 
 async def exit_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -808,6 +1057,75 @@ async def plan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ─── Main Message Handler ─────────────────────────────────────────────────────
 
+async def _maybe_handle_pending_interactions(update, context, user, prompt_text: str) -> bool:
+    """Resolve pending ask_telegram questions or /plan revisions for text or voice input."""
+    chat_id = getattr(update.effective_chat, "id", None) or getattr(update.message, "chat_id", None)
+    if chat_id is not None and not prompt_text.startswith("/"):
+        answered_q = telegram_ask.resolve_question_by_text(chat_id, prompt_text)
+        if answered_q:
+            active_sid = get_active_session(user.id)
+            session_id = f"telegram_{user.id}_{active_sid}"
+            save_message(session_id, "user", f"[Answered HARVIS question]: {prompt_text}")
+            q_msg_id = (answered_q.get("messages") or {}).get(str(chat_id))
+            tg_bot = _get_bot(update, context)
+            if q_msg_id and tg_bot is not None:
+                try:
+                    await tg_bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=int(q_msg_id),
+                        text=(
+                            f"❓ <b>Question:</b> {ui.esc(answered_q.get('question', ''))}\n"
+                            f"✅ <b>Custom reply:</b> <code>{ui.esc(prompt_text[:300])}</code>"
+                        ),
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+            return True
+
+    if user.id in PENDING_PLANS:
+        if prompt_text.startswith("/"):
+            PENDING_PLANS.pop(user.id, None)
+            return False
+        pending_id = PENDING_PLANS[user.id]
+        plan = planner.get_plan(pending_id)
+        if plan and plan.get("status") == "pending_approval":
+            io_ctx = tio.get_io(getattr(update.message, "chat_id", 0))
+            status_msg = await io_ctx.send(update.message, "🧠 <b>Revising plan with your feedback…</b>")
+            try:
+                active_sid = get_active_session(user.id)
+                cwd = None
+                if active_sid and active_sid != "general":
+                    info = get_session_info(active_sid)
+                    if info and info.get("active_dir") and os.path.isdir(info["active_dir"]):
+                        cwd = info["active_dir"]
+
+                revised = await asyncio.to_thread(
+                    planner.generate_plan,
+                    plan["task_prompt"],
+                    active_dir=cwd,
+                    feedback=prompt_text,
+                    existing_plan_id=pending_id
+                )
+                PENDING_PLANS[user.id] = revised["id"]
+                plan_kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📄 Get Full Plan (.md)", callback_data=f"plan_doc_{revised['id']}")],
+                    [
+                        InlineKeyboardButton("🚀 Proceed", callback_data=f"plan_run_{revised['id']}"),
+                        InlineKeyboardButton("🛑 Cancel", callback_data=f"plan_cancel_{revised['id']}")
+                    ]
+                ])
+                await io_ctx.delete(status_msg)
+                await io_ctx.send(update.message, planner.format_telegram_summary(revised), reply_markup=plan_kb, patient=True)
+                return True
+            except Exception as e:
+                logger.error(f"Plan revision failed: {e}", exc_info=True)
+                await io_ctx.delete(status_msg)
+                await io_ctx.send(update.message, f"⚠️ Failed to revise plan: {ui.esc(str(e))}")
+                return True
+    return False
+
+
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles plain user messages with multi-turn memory and tool execution loop."""
     user = update.effective_user
@@ -884,47 +1202,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sess.history.append({"cmd": cmd, "exit_code": exit_code, "took": round(elapsed, 1), "snippet": snippet})
         return
 
-    # ── Interactive Plan Feedback ──────────────────────────────────────────────
-    if user.id in PENDING_PLANS:
-        if prompt_text.startswith("/"):
-            PENDING_PLANS.pop(user.id, None)
-        else:
-            pending_id = PENDING_PLANS[user.id]
-            plan = planner.get_plan(pending_id)
-            if plan and plan.get("status") == "pending_approval":
-                io = tio.get_io(getattr(update.message, "chat_id", 0))
-                status_msg = await io.send(update.message, "🧠 <b>Revising plan with your feedback…</b>")
-                try:
-                    active_sid = get_active_session(user.id)
-                    cwd = None
-                    if active_sid and active_sid != "general":
-                        info = get_session_info(active_sid)
-                        if info and info.get("active_dir") and os.path.isdir(info["active_dir"]):
-                            cwd = info["active_dir"]
-
-                    revised = await asyncio.to_thread(
-                        planner.generate_plan,
-                        plan["task_prompt"],
-                        active_dir=cwd,
-                        feedback=prompt_text,
-                        existing_plan_id=pending_id
-                    )
-                    PENDING_PLANS[user.id] = revised["id"]
-                    plan_kb = InlineKeyboardMarkup([
-                        [InlineKeyboardButton("📄 Get Full Plan (.md)", callback_data=f"plan_doc_{revised['id']}")],
-                        [
-                            InlineKeyboardButton("🚀 Proceed", callback_data=f"plan_run_{revised['id']}"),
-                            InlineKeyboardButton("🛑 Cancel", callback_data=f"plan_cancel_{revised['id']}")
-                        ]
-                    ])
-                    await io.delete(status_msg)
-                    await io.send(update.message, planner.format_telegram_summary(revised), reply_markup=plan_kb, patient=True)
-                    return
-                except Exception as e:
-                    logger.error(f"Plan revision failed: {e}", exc_info=True)
-                    await io.delete(status_msg)
-                    await io.send(update.message, f"⚠️ Failed to revise plan: {ui.esc(str(e))}")
-                    return
+    # ── Pending Interactive Question / Plan Feedback ──────────────────────────
+    if await _maybe_handle_pending_interactions(update, context, user, prompt_text):
+        return
 
     # ── Normal HARVIS mode ─────────────────────────────────────────────────────
     parsed = parse_slash(prompt_text)
@@ -945,6 +1225,79 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await submit_query(update, context, prompt_text, mode=mode)
 
 
+async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles Telegram voice notes and audio messages with STT + ElevenLabs voice replies."""
+    user = update.effective_user
+    if not is_user_allowed(user.id, user.username):
+        await update.message.reply_text("🚫 Access Denied.")
+        return
+
+    if user.id in SHELL_SESSIONS:
+        await send_html(update.message, "🎙️ <i>Exit shell mode (<code>/exit</code>) first to talk with HARVIS by voice.</i>")
+        return
+
+    media = update.message.voice or update.message.audio
+    if not media:
+        return
+
+    io_ctx = _io_for(update.message)
+    listening_msg = await io_ctx.send(update.message, "🎙️ <b>Listening…</b>")
+    tmp_path = None
+    try:
+        tg_file = await media.get_file()
+        raw_bytes = await tg_file.download_as_bytearray()
+        suffix = ".ogg"
+        if getattr(media, "file_name", None) and "." in media.file_name:
+            suffix = "." + re.sub(r"[^A-Za-z0-9]", "", media.file_name.rsplit(".", 1)[1])[:8]
+        elif getattr(media, "mime_type", None) and "mpeg" in str(media.mime_type).lower():
+            suffix = ".mp3"
+        elif getattr(media, "mime_type", None) and "mp4" in str(media.mime_type).lower():
+            suffix = ".m4a"
+
+        fd, tmp_path = tempfile.mkstemp(prefix="harvis_tg_voice_", suffix=suffix)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw_bytes)
+
+        from audio.stt import speech_to_text
+        transcript = await asyncio.to_thread(speech_to_text, tmp_path)
+    except Exception as exc:
+        logger.error(f"Voice transcription error: {exc}", exc_info=True)
+        transcript = ""
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        if listening_msg is not None:
+            await io_ctx.delete(listening_msg)
+
+    transcript = (transcript or "").strip()
+    if not transcript:
+        await send_html(update.message, "⚠️ <b>Couldn't catch that voice note.</b> Try speaking closer to the mic.")
+        return
+
+    if await _maybe_handle_pending_interactions(update, context, user, transcript):
+        if is_voice_mode(user.id):
+            await _send_voice_reply(
+                io_ctx,
+                update.message,
+                "[warmly] Got your answer, Harold! Continuing right now.",
+                footer_html=f"\n\n<i>Heard: {ui.esc(transcript[:200])}</i>",
+            )
+        return
+
+    mode = USER_MODES.get(user.id, DEFAULT_MODE)
+    await submit_query(
+        update,
+        context,
+        transcript,
+        mode=mode,
+        is_voice_input=True,
+        reply_in_voice=True,
+    )
+
+
 
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles photo messages - converts to base64 and processes with vision."""
@@ -955,7 +1308,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         logger.info(f"📷 Photo received from user {user.id}")
-        await send_html(update.message, "🖼️ <b>Processing image…</b>")
+        photo_status = await send_html(update.message, "🖼️ <b>Processing image…</b>")
         
         # Get the largest photo
         photo = update.message.photo[-1]
@@ -964,6 +1317,8 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Download photo to bytes
         photo_bytes = await photo_file.download_as_bytearray()
         logger.info(f"Downloaded {len(photo_bytes)} bytes")
+        if photo_status is not None:
+            await _io_for(update.message).delete(photo_status)
         
         # Convert to base64
         base64_image = base64.b64encode(photo_bytes).decode('utf-8')
@@ -986,17 +1341,232 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Error processing photo: {str(e)}")
 
 
-# One task per user at a time. Messages sent while a task runs are queued, never allowed to
-# cancel it (an overnight job must not die because you asked a side question).
+# One primary task loop per user at a time; mid-task prompts inject straight into the active
+# harness turn ("steer") so HARVIS adapts immediately without waiting in a queue.
 RUNNING = set()
-QUEUES = {}     # user_id -> [(update, context, prompt, mode, kwargs)]
-NEW_MSG_POLICY = "queue"   # "queue" | "interrupt"
+QUEUES = {}                 # user_id -> [(update, context, prompt, mode, kwargs)]
+ACTIVE_RUNNERS = {}         # user_id -> live HarnessRunner
+ACTIVE_STEERS = {}          # user_id -> [(steer_item, update, context, prompt, mode, kwargs)]
+ACTIVE_TRANSIENT_MSGS = {}  # user_id -> [Message] deleted after final answer
+ACTIVE_TASK_STATE = {}      # user_id -> {goal, started, status, runner, session_id, voice_tasks, last_voice_ts}
+NEW_MSG_POLICY = "steer"    # "steer" | "queue" | "interrupt"
+
+
+def _get_bot(update, context):
+    if context is not None and getattr(context, "bot", None) is not None:
+        return context.bot
+    chat = getattr(update, "effective_chat", None)
+    if chat is not None and getattr(chat, "bot", None) is not None:
+        return chat.bot
+    if hasattr(update, "get_bot"):
+        try:
+            return update.get_bot()
+        except Exception:
+            pass
+    return None
+
+
+async def _send_voice_reply(
+    io_ctx,
+    target_msg,
+    raw_text: str,
+    footer_html: str = "",
+    markup=None,
+) -> bool:
+    """Synthesize raw_text via ElevenLabs eleven_v3 and send as Telegram voice note(s)."""
+    text_for_tts = (raw_text or "").strip()
+    if not text_for_tts:
+        return False
+
+    try:
+        notes = await asyncio.to_thread(elevenlabs.synthesize_voice_notes, text_for_tts)
+    except Exception as exc:
+        logger.warning(f"Voice synthesis failed: {exc}")
+        notes = []
+
+    if not notes:
+        return False
+
+    clean_caption = elevenlabs.strip_audio_tags(re.sub(r"<think>.*?(?:</think>|$)", "", text_for_tts, flags=re.DOTALL))
+    clean_caption = re.sub(r"```[\s\S]*?```", "", clean_caption).strip()
+    delivered = True
+    for i, note in enumerate(notes):
+        is_last = i == len(notes) - 1
+        cap = ""
+        if is_last:
+            max_body = max(120, 900 - ui.visible_len(footer_html))
+            body_preview = clean_caption[:max_body]
+            if len(clean_caption) > max_body:
+                body_preview = body_preview.rstrip() + "…"
+            cap_html = ui.esc(body_preview) if body_preview else ""
+            cap = f"{cap_html}{footer_html}" if cap_html else footer_html.strip()
+        sent = await io_ctx.send_voice(
+            target_msg,
+            note["bytes"],
+            filename=f"harvis.{note.get('ext', 'ogg')}",
+            caption=cap,
+            markup=markup if is_last else None,
+            patient=True,
+        )
+        delivered = delivered and (sent is not None)
+
+    # If the answer also included code blocks that cannot be heard cleanly, attach them right below.
+    if delivered and "```" in text_for_tts:
+        code_blocks = re.findall(r"```[\s\S]*?```", text_for_tts)
+        if code_blocks:
+            rendered = ui.render_final("\n\n".join(code_blocks))
+            for chunk in rendered[:2]:
+                await io_ctx.send(target_msg, chunk, patient=True)
+    return delivered
+
+
+def _midrun_status_snapshot(uid: int) -> str:
+    info = ACTIVE_TASK_STATE.get(uid) or {}
+    if not info:
+        return "Working on a background task."
+    goal = str(info.get("goal") or "")[:240]
+    started = float(info.get("started") or time.monotonic())
+    elapsed = int(max(0.0, time.monotonic() - started))
+    st = info.get("status")
+    runner = info.get("runner")
+    step_lines = []
+    if st and getattr(st, "steps", None):
+        for s in st.steps[-4:]:
+            step_lines.append(f"- {s.get('name', '?')}: {s.get('status', '?')}")
+    plan_txt = ""
+    if runner and getattr(runner, "task_mgr", None):
+        try:
+            plan_txt = (runner.task_mgr.read_plan() or "")[:600]
+        except Exception:
+            plan_txt = ""
+    parts = [f"Active background goal ({elapsed}s elapsed): {goal}"]
+    if step_lines:
+        parts.append("Latest steps:\n" + "\n".join(step_lines))
+    if plan_txt:
+        parts.append("Current task checklist:\n" + plan_txt)
+    return "\n\n".join(parts)
+
+
+async def _reply_midrun_voice(update, uid: int, prompt_text: str, mode: str = "fast") -> None:
+    """Answer Harold back-and-forth by voice immediately while the background task keeps working."""
+    import brain.router as router_mod
+
+    state = ACTIVE_TASK_STATE.get(uid)
+    io_ctx = _io_for(update.message)
+    session_id = (state or {}).get("session_id") or f"telegram_{uid}_{get_active_session(uid)}"
+    snapshot = _midrun_status_snapshot(uid)
+
+    history = []
+    try:
+        for m in get_history(session_id, limit=8):
+            c = m.get("content")
+            if m.get("role") in ("user", "assistant") and isinstance(c, str) and c.strip():
+                history.append({"role": m["role"], "content": c[:600]})
+    except Exception:
+        pass
+    history.append(
+        {
+            "role": "user",
+            "content": (
+                f"[Background Task Status]\n{snapshot}\n\n"
+                f"[Harold just spoke to you while you are working in the background]\n"
+                f"{prompt_text}\n\n"
+                "Respond right now like a warm, expressive human in 1-3 short spoken sentences packed with natural "
+                "ElevenLabs v3 [audio tags] (e.g. [warmly], [soft chuckle], [thoughtful], [excited], [sighs], ... pauses). "
+                "Confirm what you're doing in the background, react naturally, and acknowledge any new instruction "
+                "(already forwarded to your background worker) or answer directly."
+            ),
+        }
+    )
+
+    try:
+        sys_prompt = f"{personalize(TELEGRAM_SYSTEM_PROMPT)}\n\n{elevenlabs.VOICE_CONVERSATION_PROMPT}"
+        resp = await asyncio.to_thread(
+            router_mod.complete,
+            history,
+            system_prompt=sys_prompt,
+            mode="fast" if mode == "normal" else mode,
+            enable_tools=False,
+        )
+        raw_reply = clean_response((resp or {}).get("content") or "")
+        if not raw_reply:
+            raw_reply = "[warm, reassuring tone] Got it, Harold... [soft chuckle] heard you loud and clear — already slipped that into what I'm running right now!"
+    except Exception as exc:
+        logger.warning(f"Mid-run voice reply LLM failed: {exc}")
+        raw_reply = "[warmly] Hey, I caught that! [continues after a beat] Updated the background task — keep talking to me if anything else comes up."
+
+    clean_saved = elevenlabs.strip_audio_tags(raw_reply) or raw_reply
+    try:
+        save_message(session_id, "assistant", clean_saved)
+    except Exception:
+        pass
+
+    sent = await _send_voice_reply(io_ctx, update.message, raw_reply)
+    if not sent:
+        await io_ctx.send(update.message, f"🎙️ {ui.esc(clean_saved)}", patient=True)
+    if state is not None:
+        state["last_voice_ts"] = time.monotonic()
+
+
+async def _maybe_send_progress_voice(update, uid: int, note_text: str) -> None:
+    """Send a lightweight spoken progress update while working in the background."""
+    state = ACTIVE_TASK_STATE.get(uid)
+    if not state or not state.get("reply_in_voice"):
+        return
+    clean_note = clean_response(note_text).strip()
+    if not clean_note:
+        return
+    spoken = f"[warmly, checking in] Quick update, Harold — [thoughtful] {clean_note[:280]}"
+    io_ctx = _io_for(update.message)
+    sent = await _send_voice_reply(io_ctx, update.message, spoken)
+    if sent and state is ACTIVE_TASK_STATE.get(uid):
+        state["last_voice_ts"] = time.monotonic()
 
 
 async def submit_query(update, context, prompt_text, mode="normal", **kw):
-    """Entry point for every user request: run now, or queue behind the running task."""
+    """Entry point for every user request: run now, or steer/queue into the running task."""
     uid = update.effective_user.id
+    is_voice_in = bool(kw.get("is_voice_input"))
+    want_voice = bool(kw.get("reply_in_voice") or is_voice_mode(uid) or is_voice_in)
+
     if uid in RUNNING:
+        if NEW_MSG_POLICY == "steer":
+            images = detect_images_in_prompt(prompt_text)
+            steer_item = prepare_vision_request(prompt_text, images) if images else prompt_text
+            active_sid = get_active_session(uid)
+            session_id = f"telegram_{uid}_{active_sid}"
+            prefix_tag = "[via Telegram voice]" if is_voice_in else "[via Telegram]"
+            saved_user = (
+                re.sub(
+                    r"\[IMAGE:\s*data:image/[a-zA-Z]+;base64,[a-zA-Z0-9+/=]+\]",
+                    "[IMAGE ATTACHED]",
+                    f"{prefix_tag} {prompt_text}",
+                )
+                if images
+                else f"{prefix_tag} {prompt_text}"
+            )
+            save_message(session_id, "user", saved_user)
+
+            runner = ACTIVE_RUNNERS.get(uid)
+            if runner is not None:
+                runner.steer(steer_item)
+            else:
+                ACTIVE_STEERS.setdefault(uid, []).append((steer_item, update, context, prompt_text, mode, kw))
+
+            if want_voice:
+                state = ACTIVE_TASK_STATE.get(uid)
+                task = asyncio.get_running_loop().create_task(
+                    _reply_midrun_voice(update, uid, prompt_text, mode=mode)
+                )
+                if state is not None:
+                    state.setdefault("voice_tasks", []).append(task)
+                return
+
+            io = tio.get_io(getattr(update.message, "chat_id", 0))
+            notice = await io.send(update.message, "⚡ <b>Sent straight to HARVIS.</b>")
+            if notice is not None:
+                ACTIVE_TRANSIENT_MSGS.setdefault(uid, []).append(notice)
+            return
         if NEW_MSG_POLICY == "interrupt":
             evt = ACTIVE_CANCELS.get(uid)
             if evt and not evt.is_set():
@@ -1014,22 +1584,79 @@ async def submit_query(update, context, prompt_text, mode="normal", **kw):
     RUNNING.add(uid)
     try:
         await process_chat_query(update, context, prompt_text, mode=mode, **kw)
-        while QUEUES.get(uid):
-            u2, c2, p2, m2, k2 = QUEUES[uid].pop(0)
-            await process_chat_query(u2, c2, p2, mode=m2, **k2)
+        while True:
+            if QUEUES.get(uid):
+                u2, c2, p2, m2, k2 = QUEUES[uid].pop(0)
+                await process_chat_query(u2, c2, p2, mode=m2, **k2)
+                continue
+            leftover = ACTIVE_STEERS.pop(uid, [])
+            if leftover:
+                _, u2, c2, p2, m2, k2 = leftover[-1]
+                combined = "\n".join(str(item[3]) for item in leftover)
+                k2 = dict(k2)
+                k2["skip_save_user"] = True
+                if want_voice:
+                    k2["reply_in_voice"] = True
+                await process_chat_query(u2, c2, combined, mode=m2, **k2)
+                continue
+            break
     finally:
         RUNNING.discard(uid)
         QUEUES.pop(uid, None)
+        ACTIVE_STEERS.pop(uid, None)
 
 
-async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE, prompt_text: str, is_thinking_mode: bool = False, mode: str = "normal", model_override: str = None, initial_plan: str = None):
+async def _cleanup_bubbles(io, update, context, user_id: int, command_bubbles: dict, include_commands: bool = True) -> None:
+    """Delete transient per-command bubbles and steer notices once the final reply is sent."""
+    ids = []
+    if include_commands and command_bubbles:
+        try:
+            messages = [await item["bubble"].wait() for item in command_bubbles.values()]
+            ids.extend(m.message_id for m in messages if m is not None)
+        except Exception as e:
+            logger.warning(f"command bubble wait failed: {e}")
+
+    transient = ACTIVE_TRANSIENT_MSGS.pop(user_id, [])
+    for m in transient:
+        mid = getattr(m, "message_id", None)
+        if mid is not None:
+            ids.append(mid)
+
+    tg_bot = _get_bot(update, context)
+    chat = getattr(update, "effective_chat", None)
+    chat_id = getattr(chat, "id", None) or getattr(getattr(update, "message", None), "chat_id", None)
+    if ids and tg_bot is not None and chat_id is not None:
+        try:
+            await io.delete_many(tg_bot, chat_id, ids)
+        except Exception as e:
+            logger.warning(f"command bubble cleanup failed: {e}")
+
+
+async def process_chat_query(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    prompt_text: str,
+    is_thinking_mode: bool = False,
+    mode: str = "normal",
+    model_override: str = None,
+    initial_plan: str = None,
+    skip_save_user: bool = False,
+    is_voice_input: bool = False,
+    reply_in_voice: bool = False,
+):
     """Core chat pipeline. The agent never waits on Telegram: progress is handed to ChatIO,
     which rate-limits, coalesces edits and waits out flood control."""
     user = update.effective_user
+    want_voice = bool(reply_in_voice or is_voice_mode(user.id) or is_voice_input)
     active_sid = get_active_session(user.id)
     session_id = f"telegram_{user.id}_{active_sid}"
+    chat_id_str = str(getattr(update.message, "chat_id", "") or getattr(update.effective_chat, "id", ""))
+    os.environ["HARVIS_SURFACE"] = "telegram"
+    os.environ["HARVIS_SESSION"] = session_id
+    os.environ["HARVIS_TELEGRAM_CHAT"] = chat_id_str
     io = tio.get_io(getattr(update.message, "chat_id", 0))
     loop = asyncio.get_running_loop()
+    _bind_attachment_loop(getattr(context, "bot", None) if context is not None else None, loop)
 
     if active_sid != "general":
         info = get_session_info(active_sid)
@@ -1065,8 +1692,16 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             if target_text:
                 is_bot = reply_msg.from_user and reply_msg.from_user.is_bot
                 sender_name = "HARVIS" if is_bot else (reply_msg.from_user.first_name if reply_msg.from_user else "User")
+                if is_bot:
+                    target_text = re.sub(
+                        r"\n*(?:🛡️|⚡|🚀|🧠)\s+(?:Default|Fast|Deep)\s*·.*$",
+                        "",
+                        target_text,
+                        flags=re.DOTALL,
+                    )
                 clean_target = target_text.strip().replace("\n", " ")[:200]
-                reply_context = f" (Replying to {sender_name}: \"{clean_target}\")"
+                if clean_target:
+                    reply_context = f" (Replying to {sender_name}: \"{clean_target}\")"
 
         current_prompt = f"[via Telegram]{reply_context} {prompt_text}"
 
@@ -1151,12 +1786,29 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 if msg:
                     first_line = msg.splitlines()[0][:90]
                     view.update(note=f"💬 {first_line}", stream="", think="")
+                    t_state = ACTIVE_TASK_STATE.get(user.id)
+                    if (
+                        want_voice
+                        and t_state
+                        and (time.monotonic() - t_state.get("started", 0)) >= VOICE_PROGRESS_INITIAL_DELAY_SEC
+                        and (time.monotonic() - t_state.get("last_voice_ts", 0)) >= VOICE_PROGRESS_COOLDOWN_SEC
+                    ):
+                        t_state["last_voice_ts"] = time.monotonic()
+                        loop.call_soon_threadsafe(
+                            lambda txt=msg: t_state.setdefault("voice_tasks", []).append(
+                                loop.create_task(_maybe_send_progress_voice(update, user.id, txt))
+                            )
+                        )
             elif kind == "model_switch":
                 note = ev.get("note") or f"Switched to {ev.get('to')}"
                 status.add_switch(note)
                 if ev.get("model"):
                     status.set_model(ev.get("model"), ev.get("account"))
                 view.update(note=f"🔀 {note}", stream="", think="")
+            elif kind == "steered":
+                stream_buffer[0] = ""
+                note = (ev.get("text") or "").strip().splitlines()[0][:70]
+                view.update(note=f"⚡ Redirecting: {note}", stream="", think="")
             refresh()
 
         async def ticker():
@@ -1165,24 +1817,64 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 while True:
                     await asyncio.sleep(5 if status.elapsed() < 180 else 15)
                     refresh()
+                    t_state = ACTIVE_TASK_STATE.get(user.id)
+                    if (
+                        want_voice
+                        and t_state
+                        and len(status.steps) >= 2
+                        and len(status.steps) > t_state.get("last_announced_steps", 0)
+                        and status.elapsed() >= VOICE_PROGRESS_INITIAL_DELAY_SEC
+                        and (time.monotonic() - t_state.get("last_voice_ts", 0)) >= VOICE_PROGRESS_COOLDOWN_SEC
+                    ):
+                        t_state["last_voice_ts"] = time.monotonic()
+                        t_state["last_announced_steps"] = len(status.steps)
+                        last_step = status.steps[-1]
+                        step_name = last_step.get("name", "working")
+                        note_txt = f"I'm on step {len(status.steps)} now, running {step_name}."
+                        t_state.setdefault("voice_tasks", []).append(
+                            loop.create_task(_maybe_send_progress_voice(update, user.id, note_txt))
+                        )
             except asyncio.CancelledError:
                 pass
 
         tick_task = loop.create_task(ticker())
 
-        # Chat memory: earlier conversation goes in as context, minus legacy tool-call plumbing.
+        # Chat memory: earlier conversation goes in as context, minus legacy tool-call plumbing and raw <think> tags.
         prefix = []
-        for m in get_history(session_id, limit=20):
+        for m in get_history(session_id, limit=50):
             c = m.get("content")
             if m.get("role") in ("user", "assistant") and isinstance(c, str) and c.strip() \
                     and not (c.startswith("{") and '"tool_call"' in c) and not c.startswith("[TOOL EXECUTION RESULT]"):
-                prefix.append({"role": m["role"], "content": c})
+                if m.get("role") == "assistant" and "<think>" in c:
+                    c = re.sub(r"<think>.*?(?:</think>|$)", "", c, flags=re.DOTALL).strip()
+                if c.strip():
+                    prefix.append({"role": m["role"], "content": c})
+
+        # Tool results are dropped from that chat prefix, so a file that ages out of the
+        # working-memory top-4 left only HARVIS's own prose about it behind — which is how a
+        # constant got quoted from memory. Add a short, code-free list of every file touched
+        # in this session: path + one-line note + a pointer at the project's DESIGN.md.
+        try:
+            from brain.continuity import build_files_touched_summary
+            # Must use the SAME id the harness records under (HarnessRunner gets active_sid),
+            # not the db id built above — otherwise the lookup hits an empty session and the
+            # summary silently comes back blank, which is exactly the amnesia this guards against.
+            files_summary = build_files_touched_summary(active_sid)
+            if files_summary:
+                prefix.append({"role": "user", "content": files_summary})
+        except Exception:
+            pass
 
         images = detect_images_in_prompt(current_prompt)
         goal = prepare_vision_request(current_prompt, images) if images else current_prompt
         saved_user = re.sub(r"\[IMAGE:\s*data:image/[a-zA-Z]+;base64,[a-zA-Z0-9+/=]+\]", "[IMAGE ATTACHED]", current_prompt) \
             if images else current_prompt
-        save_message(session_id, "user", saved_user)
+        if not skip_save_user:
+            save_message(session_id, "user", saved_user)
+
+        sys_prompt = personalize(TELEGRAM_SYSTEM_PROMPT)
+        if want_voice:
+            sys_prompt = f"{sys_prompt}\n\n{elevenlabs.VOICE_CONVERSATION_PROMPT}"
 
         engine = (lambda history, **kw: complete(history, model_override=model_override, **kw)) if model_override else None
         runner = HarnessRunner(
@@ -1190,10 +1882,24 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             user_id=f"telegram_{user.id}",
             mode=mode,
             engine=engine,
-            system_prompt=personalize(TELEGRAM_SYSTEM_PROMPT),
+            system_prompt=sys_prompt,
             history_prefix=prefix,
             initial_plan=initial_plan
         )
+
+        ACTIVE_RUNNERS[user.id] = runner
+        ACTIVE_TASK_STATE[user.id] = {
+            "goal": current_prompt,
+            "started": time.monotonic(),
+            "status": status,
+            "runner": runner,
+            "session_id": session_id,
+            "reply_in_voice": want_voice,
+            "voice_tasks": [],
+            "last_voice_ts": 0.0,
+        }
+        for steer_item, *_ in ACTIVE_STEERS.pop(user.id, []):
+            runner.steer(steer_item)
 
         set_harvis_busy(True)
         try:
@@ -1201,6 +1907,19 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                       stream_callback=tg_stream_cb)
         finally:
             set_harvis_busy(False)
+            if ACTIVE_RUNNERS.get(user.id) is runner:
+                ACTIVE_RUNNERS.pop(user.id, None)
+            t_state = ACTIVE_TASK_STATE.pop(user.id, None)
+            if t_state and t_state.get("voice_tasks"):
+                await asyncio.gather(*t_state["voice_tasks"], return_exceptions=True)
+            if not cancel_evt.is_set():
+                for item in runner.pop_steers():
+                    txt = item if isinstance(item, str) else " ".join(
+                        p.get("text", "") for p in item if isinstance(p, dict) and p.get("type") == "text"
+                    )
+                    ACTIVE_STEERS.setdefault(user.id, []).append(
+                        (item, update, context, txt or "[follow-up]", mode, {"model_override": model_override, "reply_in_voice": want_voice})
+                    )
 
         tick_task.cancel()
         if result.get("model"):
@@ -1222,10 +1941,6 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         else:  # timeout, step_limit_reached, stuck, provider_error, error
             final_text = f"⚠️ {result.get('message', 'Stopped early.')} Say 'continue' to pick up where I left off."
 
-        save_message(session_id, "assistant",
-                     final_text if status_code in ("finished", "answered", "cancelled")
-                     else f"{final_text}\n(step trace: {result.get('trace')})")
-
         # Reasoning tags in the final text -> a collapsed block before the answer
         think_content = ""
         if final_text and "<think>" in final_text:
@@ -1233,14 +1948,21 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
             final_text = re.sub(r"<think>.*?(?:</think>|$)", "", final_text, flags=re.DOTALL).strip()
         final_text = clean_response(final_text)
 
-        chunks = ui.render_final(final_text)
+        fallback_summary = (
+            f"Task completed ({len(status.log)} step{'s' if len(status.log) != 1 else ''})."
+            if status.log else "All done!"
+        )
+        raw_final_for_voice = final_text or fallback_summary
+        saved_text = elevenlabs.strip_audio_tags(final_text) if want_voice else final_text
+        saved_text = saved_text or fallback_summary
+        save_message(session_id, "assistant",
+                     saved_text if status_code in ("finished", "answered", "cancelled")
+                     else f"{saved_text}\n(step trace: {result.get('trace')})")
+
+        chunks = ui.render_final(saved_text)
         if not chunks:
             # Never send a lonely emoji thumbs-up without context
-            summary_from_status = (
-                f"Task completed ({len(status.log)} step{'s' if len(status.log) != 1 else ''})."
-                if status.log else "All done!"
-            )
-            chunks = [f"<b>{summary_from_status}</b>"]
+            chunks = [f"<b>{fallback_summary}</b>"]
         foot = ui.footer(status)
         if ui.visible_len(chunks[-1]) + ui.visible_len(foot) <= 4000:
             chunks[-1] += foot
@@ -1290,28 +2012,42 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except Exception as bg_err:
             logger.warning(f"Error delivering background proc bubble: {bg_err}")
 
-        # 2. Deliver the final conversational answer bubble
+        # 2. Deliver any queued attachment cards first so media + inline buttons arrive cleanly,
+        #    then deliver the final conversational answer bubble.
+        await _drain_attachment_futures(chat_id_str)
         io.discard(status_msg)
-        if think_content:
+        if think_content and len(think_content.strip()) > 80 and not want_voice:
             await io.send(update.message, ui.think_view(think_content, done=True), patient=True)
-        delivered = True
-        for i, chunk in enumerate(chunks):
-            sent = await io.send(update.message, chunk, markup if i == len(chunks) - 1 else None, patient=True)
-            delivered = delivered and sent is not None
+
+        delivered = False
+        if want_voice:
+            delivered = await _send_voice_reply(
+                io,
+                update.message,
+                raw_final_for_voice,
+                footer_html=foot,
+                markup=markup,
+            )
+
+        if not delivered:
+            delivered = True
+            for i, chunk in enumerate(chunks):
+                sent = await io.send(update.message, chunk, markup if i == len(chunks) - 1 else None, patient=True)
+                delivered = delivered and sent is not None
         if not delivered:
             logger.error("Final answer could not be delivered as messages; sending as a file")
-            await io.send_document(update.message, (final_text or "(empty)").encode("utf-8"),
+            await io.send_document(update.message, (saved_text or "(empty)").encode("utf-8"),
                                    "harvis_answer.txt", "Your answer (message delivery failed)")
         # Keep the final answer and its Step log button. Remove transient per-command bubbles
-        # only after the answer has been delivered, so the chat ends on HARVIS's response.
-        if command_bubbles:
-            try:
-                messages = [await item["bubble"].wait() for item in command_bubbles.values()]
-                ids = [m.message_id for m in messages if m is not None]
-                if ids and update.effective_chat:
-                    await io.delete_many(update.effective_chat.bot, update.effective_chat.id, ids)
-            except Exception as e:
-                logger.warning(f"command bubble cleanup failed: {e}")
+        # only after a finished/answered/cancelled run so abnormal stops retain evidence.
+        await _cleanup_bubbles(
+            io,
+            update,
+            context,
+            user.id,
+            command_bubbles,
+            include_commands=status_code in ("finished", "answered", "cancelled"),
+        )
         await io.delete(status_msg)
 
     except Exception as e:
@@ -1321,14 +2057,7 @@ async def process_chat_query(update: Update, context: ContextTypes.DEFAULT_TYPE,
         io.discard(status_msg)
         await io.send(update.message, f"❌ <b>Something went wrong:</b> <code>{ui.esc(str(e)[:300])}</code>\n"
                                       f"Say 'continue' and I'll pick up from my task file.", patient=True)
-        if command_bubbles:
-            try:
-                messages = [await item["bubble"].wait() for item in command_bubbles.values()]
-                ids = [m.message_id for m in messages if m is not None]
-                if ids and update.effective_chat:
-                    await io.delete_many(update.effective_chat.bot, update.effective_chat.id, ids)
-            except Exception:
-                pass
+        await _cleanup_bubbles(io, update, context, user.id, command_bubbles, include_commands=True)
         await io.delete(status_msg)
     finally:
         if tick_task:
@@ -1344,6 +2073,60 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
 
     data = query.data
+    if data.startswith("att:") or data.startswith("attc:"):
+        if not is_user_allowed(query.from_user.id, query.from_user.username):
+            await query.answer("🚫 Access Denied.", show_alert=True)
+            return
+        prefix = "attc:" if data.startswith("attc:") else "att:"
+        parts = data.split(":")
+        if len(parts) != 3:
+            await query.answer("Invalid attachment action.", show_alert=True)
+            return
+        try:
+            idx = int(parts[2])
+        except ValueError:
+            await query.answer("Invalid attachment action.", show_alert=True)
+            return
+        await _run_attachment_action(update, context, query, parts[1], idx, confirm=prefix == "attc:")
+        return
+    if data.startswith("tgq:"):
+        if not is_user_allowed(query.from_user.id, query.from_user.username):
+            await query.answer("🚫 Access Denied.", show_alert=True)
+            return
+        parts = data.split(":", 2)
+        if len(parts) != 3:
+            await query.answer("Invalid question option.", show_alert=True)
+            return
+        _, qid, idx_str = parts
+        outcome, record = telegram_ask.resolve_question_by_button(qid, idx_str)
+        if outcome == "wait_custom" and record:
+            await query.answer("Type your custom reply in chat now.")
+            markup = telegram_ask.build_reply_markup(
+                qid, record.get("options") or [], allow_custom=True
+            )
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(btn["text"], callback_data=btn["callback_data"]) for btn in row]
+                for row in (markup or {}).get("inline_keyboard", [])
+            ]) if markup else None
+            await _safe_edit(
+                query.message,
+                f"❓ <b>Question from HARVIS:</b>\n{ui.esc(record.get('question', ''))}\n\n"
+                f"✍️ <i>Waiting for your custom reply in chat…</i>",
+                reply_markup=kb,
+            )
+            return
+        if outcome != "answered" or not record:
+            await query.answer("This question is no longer active.", show_alert=False)
+            return
+        chosen = str(record.get("answer") or "")
+        await query.answer(f"Selected: {chosen[:180]}")
+        await _safe_edit(
+            query.message,
+            f"❓ <b>Question:</b> {ui.esc(record.get('question', ''))}\n"
+            f"✅ <b>Selected:</b> <code>{ui.esc(chosen[:300])}</code>",
+        )
+        return
+
     if data.startswith("plan_doc_"):
         plan_id = data.replace("plan_doc_", "")
         plan = planner.get_plan(plan_id)
@@ -1608,6 +2391,27 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await new_command(update, context)
         return
 
+    if data == "cmd_toggle_voice":
+        user = update.effective_user
+        if not is_user_allowed(user.id, user.username):
+            await query.answer("🚫 Access Denied.", show_alert=True)
+            return
+        new_state = not is_voice_mode(user.id)
+        set_voice_mode(user.id, new_state)
+        await query.answer("🎙️ Voice Mode ON" if new_state else "🔇 Voice Mode OFF")
+        await _safe_edit(
+            query.message,
+            (
+                f"🎙️ <b>Voice Mode ON</b>\n"
+                f"• Model: <code>{elevenlabs.DEFAULT_MODEL_ID}</code> · Voice: <code>{elevenlabs.DEFAULT_VOICE_ID}</code>\n"
+                "Send voice notes anytime — we'll talk back and forth even while I work in the background."
+                if new_state
+                else "🔇 <b>Voice Mode OFF.</b> Back to normal text replies."
+            ),
+            reply_markup=_voice_status_markup(new_state),
+        )
+        return
+
     if data == "noop":
         await query.answer("Already in this session.", show_alert=False)
         return
@@ -1671,6 +2475,7 @@ def main():
 
     print("🚀 Starting HARVIS Telegram Bot Bridge…")
     app = ApplicationBuilder().token(token).concurrent_updates(True).build()
+    register_attachment_sink(app)
     app.add_error_handler(error_handler)
 
     app.add_handler(CommandHandler("new", new_command))
@@ -1686,6 +2491,8 @@ def main():
     app.add_handler(CommandHandler("help", start_command))
     app.add_handler(CommandHandler("reset", reset_command))
     app.add_handler(CommandHandler("fast", fast_command))
+    app.add_handler(CommandHandler("voice", voice_command))
+    app.add_handler(CommandHandler("v", voice_command))
     app.add_handler(CommandHandler("mode", mode_status_command))
     app.add_handler(CommandHandler("stop", stop_command))
     app.add_handler(CommandHandler("cancel", stop_command))
@@ -1696,6 +2503,7 @@ def main():
     app.add_handler(CommandHandler("sh", shell_command))
     app.add_handler(CommandHandler("exit", exit_command))
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_handler), group=1)
     app.add_handler(MessageHandler(filters.PHOTO, photo_handler), group=1)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler), group=1)
 

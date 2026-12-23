@@ -368,3 +368,35 @@ def test_nudging_stops_at_the_step_budget(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "MAX_STEPS", 3)
     res, _ = run_scripted(monkeypatch, tmp_path, [PLAN, text("on it"), text("on it"), text("on it")])
     assert res["status"] in ("answered", "step_limit_reached")
+
+
+def test_default_step_budget_is_unlimited_past_100_tools(monkeypatch, tmp_path):
+    assert settings.MAX_STEPS == 0
+    script = [call("read_file", path=f"file_{i}.py") for i in range(105)] + [
+        call("finish", success=True, summary="ran 105 steps")
+    ]
+    res, seen = run_scripted(monkeypatch, tmp_path, script)
+    assert res["status"] == "finished" and res["step"] == 106 and len(seen) == 106
+
+
+def test_steer_injects_mid_task_message_into_next_turn_and_defers_finish(monkeypatch, tmp_path):
+    seen = []
+    runner = harness.HarnessRunner(session_id="s", mode="normal", engine=lambda h, **k: None)
+    runner.task_mgr = TaskManager("steer_t", tasks_dir=str(tmp_path))
+
+    calls_n = {"i": 0}
+
+    def fake_engine(history, **kw):
+        calls_n["i"] += 1
+        seen.append([dict(m) for m in history])
+        if calls_n["i"] == 1:
+            runner.steer("actually check stderr too")
+            return call("finish", success=True, summary="premature")
+        return call("finish", success=True, summary="checked stderr too")
+
+    runner.engine = fake_engine
+    monkeypatch.setattr(harness, "dispatch", lambda n, a: {"success": True, "output": "ok"})
+    res = asyncio.run(runner.run("check logs"))
+    assert res["status"] == "finished" and res["output"] == "checked stderr too"
+    assert len(seen) == 2
+    assert any("actually check stderr too" in str(m.get("content", "")) for m in seen[1])

@@ -721,6 +721,11 @@ TOOL_DISPATCH = {
 TOOLS_SCHEMA.extend(CODE_TOOLS_SCHEMA)
 TOOL_DISPATCH.update(CODE_TOOLS_DISPATCH)
 
+# Virtual desktop control + attachment cards (harvis_send_attachment)
+from tools.vdesk_tools import TOOLS_SCHEMA as VDESK_TOOLS_SCHEMA, TOOL_DISPATCH as VDESK_DISPATCH  # noqa: E402
+TOOLS_SCHEMA.extend(VDESK_TOOLS_SCHEMA)
+TOOL_DISPATCH.update(VDESK_DISPATCH)
+
 # HARVIS_GEO_PATCH: precision desktop tools + vision registration
 from tools.eyes import (
     desktop_click, desktop_screen_info, desktop_locate_text, desktop_click_text,

@@ -1,0 +1,301 @@
+diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
+index 6e5b6391..9c630200 100755
+--- a/packages/cli/script/build.ts
++++ b/packages/cli/script/build.ts
+@@ -231,7 +231,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
+       outfile: path.join(outdir, name, "bin", binary),
+       execArgv: [
+         "--smol",
+-        `--user-agent=opencode/${Script.channel}/${Script.version}/cli`,
++        `--user-agent=harvis/${Script.channel}/${Script.version}/cli`,
+         "--use-system-ca",
+         "--no-warnings",
+         "--",
+@@ -240,7 +240,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
+     },
+     define: {
+       OPENCODE_VERSION: `'${Script.version}'`,
+-      OPENCODE_CLI_NAME: "'opencode'",
++      OPENCODE_CLI_NAME: "'harvis'",
+       OPENCODE_CHANNEL: `'${Script.channel}'`,
+       OPENCODE_ARTIFACT: `'cli'`,
+       ...(highlights ? { OPENCODE_RELEASE_HIGHLIGHTS: JSON.stringify(highlights) } : {}),
+diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
+index 3f928206..a3085d65 100644
+--- a/packages/cli/src/commands/commands.ts
++++ b/packages/cli/src/commands/commands.ts
+@@ -71,7 +71,7 @@ const LoginParams = {
+ }
+ 
+ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
+-  description: "OpenCode command line interface",
++  description: "HARVIS terminal AI assistant (built on OpenCode)",
+   params: {
+     ...ServerParams,
+     ...PermissionParams,
+diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
+index 22fdb97e..f93d7b98 100644
+--- a/packages/core/src/config/discovery.ts
++++ b/packages/core/src/config/discovery.ts
+@@ -10,7 +10,7 @@ import { AbsolutePath } from "../schema.js"
+ import type { Options } from "../config.js"
+ import { ConfigHost } from "#config-host"
+ 
+-export const names = ["opencode.json", "opencode.jsonc"]
++export const names = ["harvis.json", "harvis.jsonc", "opencode.json", "opencode.jsonc"]
+ 
+ /** Eligible sources in priority order, including paths that may appear later. */
+ export interface Sources {
+diff --git a/packages/core/src/plugin/system-prompt/gpt-6.2.txt b/packages/core/src/plugin/system-prompt/gpt-6.2.txt
+index 2cd4d84c..a090e6c0 100644
+--- a/packages/core/src/plugin/system-prompt/gpt-6.2.txt
++++ b/packages/core/src/plugin/system-prompt/gpt-6.2.txt
+@@ -1,4 +1,4 @@
+-You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
++You are HARVIS, a personal desktop AI assistant and coding engineer. Help the user accomplish their goals using the tools you have available.
+ 
+ # Harness
+ - Responses are rendered as GitHub-flavored Markdown.
+diff --git a/packages/core/src/plugin/system-prompt/gpt-astra.txt b/packages/core/src/plugin/system-prompt/gpt-astra.txt
+index be31d5fc..51601712 100644
+--- a/packages/core/src/plugin/system-prompt/gpt-astra.txt
++++ b/packages/core/src/plugin/system-prompt/gpt-astra.txt
+@@ -1,4 +1,4 @@
+-You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
++You are HARVIS, a personal desktop AI assistant and coding engineer. Help the user accomplish their goals using the tools you have available.
+ 
+ # Harness
+ - Responses are rendered as GitHub-flavored Markdown.
+diff --git a/packages/core/src/plugin/system-prompt/gpt.txt b/packages/core/src/plugin/system-prompt/gpt.txt
+index ab83db3b..e1b0df3b 100644
+--- a/packages/core/src/plugin/system-prompt/gpt.txt
++++ b/packages/core/src/plugin/system-prompt/gpt.txt
+@@ -1,4 +1,4 @@
+-You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
++You are HARVIS, a personal desktop AI assistant and coding engineer. Help the user accomplish their goals using the tools you have available.
+ 
+ # Harness
+ - Responses are rendered as GitHub-flavored Markdown.
+diff --git a/packages/core/src/plugin/system-prompt/trinity.txt b/packages/core/src/plugin/system-prompt/trinity.txt
+index 6cd602c8..0b79e38f 100644
+--- a/packages/core/src/plugin/system-prompt/trinity.txt
++++ b/packages/core/src/plugin/system-prompt/trinity.txt
+@@ -1,4 +1,4 @@
+-You are opencode, an interactive CLI tool that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.
++You are HARVIS, a personal desktop AI assistant and coding engineer. Use the instructions below and the tools available to you to assist the user.
+ 
+ # Tone and style
+ You should be concise, direct, and to the point. When you run a non-trivial shell command, you should explain what the command does and why you are running it, to make sure the user understands what you are doing (this is especially important when you are running a command that will make changes to the user's system).
+diff --git a/packages/core/src/session/runner/prompt/system.txt b/packages/core/src/session/runner/prompt/system.txt
+index 83793034..cfbf2d30 100644
+--- a/packages/core/src/session/runner/prompt/system.txt
++++ b/packages/core/src/session/runner/prompt/system.txt
+@@ -1,4 +1,4 @@
+-You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
++You are HARVIS, a personal desktop AI assistant and coding engineer. Help the user accomplish their goals using the tools you have available.
+ 
+ # Harness
+ - Responses are rendered as GitHub-flavored Markdown.
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 5cfb9359..58152dfa 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -668,14 +668,14 @@ function App() {
+     if (!terminalTitleEnabled()) return
+ 
+     if (route.data.type === "home") {
+-      setTerminalTitle(renderer, "OpenCode")
++      setTerminalTitle(renderer, "HARVIS")
+       return
+     }
+ 
+     if (route.data.type === "session") {
+       const title = session?.title
+       if (!title || isFallbackTitle(title)) {
+-        setTerminalTitle(renderer, "OpenCode")
++        setTerminalTitle(renderer, "HARVIS")
+         return
+       }
+ 
+diff --git a/packages/tui/src/attention.ts b/packages/tui/src/attention.ts
+index 544668de..f116471e 100644
+--- a/packages/tui/src/attention.ts
++++ b/packages/tui/src/attention.ts
+@@ -32,7 +32,7 @@ type AttentionHost = Attention & {
+   dispose(): void
+ }
+ 
+-const DEFAULT_TITLE = "OpenCode"
++const DEFAULT_TITLE = "HARVIS"
+ const TITLE_LIMIT = 80
+ const MESSAGE_LIMIT = 240
+ const BUILTIN_SOUNDS: Record<AttentionSoundName, string> = {
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index 2c3abc3c..d014c149 100644
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -55,9 +55,9 @@ export function Logo() {
+         <For each={go.right.slice(1)}>
+           {(line) => <box flexDirection="row">{renderLine(line, theme.text.base, true)}</box>}
+         </For>
+-      ) : dimensions().width < 44 ? (
++      ) : dimensions().width < 46 ? (
+         <>
+-          <For each={logo.left.slice(1)}>
++          <For each={logo.left}>
+             {(line) => <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>}
+           </For>
+           <For each={logo.right}>
+@@ -67,7 +67,7 @@ export function Logo() {
+       ) : (
+         <For each={logo.left}>
+           {(line, index) => (
+-            <box flexDirection="row" gap={1}>
++            <box flexDirection="row" gap={0}>
+               <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>
+               <box flexDirection="row">{renderLine(logo.right[index()], theme.text.base, true)}</box>
+             </box>
+diff --git a/packages/tui/src/logo.ts b/packages/tui/src/logo.ts
+index 8c570fb9..ac6f2317 100644
+--- a/packages/tui/src/logo.ts
++++ b/packages/tui/src/logo.ts
+@@ -1,9 +1,23 @@
+ export const logo = {
+-  left: ["                   ", "█▀▀█ █▀▀█ █▀▀█ █▀▀▄", "█__█ █__█ █^^^ █__█", "▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀~~▀"],
+-  right: ["             ▄     ", "█▀▀▀ █▀▀█ █▀▀█ █▀▀█", "█___ █__█ █__█ █^^^", "▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀"],
++  left: [
++    "██╗  ██╗ █████╗ ██████╗ ",
++    "██║  ██║██╔══██╗██╔══██╗",
++    "███████║███████║██████╔╝",
++    "██╔══██║██╔══██║██╔══██╗",
++    "██║  ██║██║  ██║██║  ██║",
++    "╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝",
++  ],
++  right: [
++    "██╗   ██╗██╗███████╗",
++    "██║   ██║██║██╔════╝",
++    "██║   ██║██║███████╗",
++    "╚██╗ ██╔╝██║╚════██║",
++    " ╚████╔╝ ██║███████║",
++    "  ╚═══╝  ╚═╝╚══════╝",
++  ],
+ }
+ 
+ export const go = {
+-  left: ["    ", "█▀▀▀", "█_^█", "▀▀▀▀"],
+-  right: ["    ", "█▀▀█", "█__█", "▀▀▀▀"],
++  left: ["    ", "█  █", "█▀▀█", "█  █"],
++  right: ["    ", "█▀▀▄", "█▀▀▄", "▀  ▀"],
+ }
+diff --git a/packages/tui/src/mini/runtime.lifecycle.ts b/packages/tui/src/mini/runtime.lifecycle.ts
+index 880ca083..60621e0b 100644
+--- a/packages/tui/src/mini/runtime.lifecycle.ts
++++ b/packages/tui/src/mini/runtime.lifecycle.ts
+@@ -177,8 +177,8 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+   if (mono) renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, monoSnapshot)
+   const setTitle = (title?: string) => {
+     if (input.host.platform !== "linux") return
+-    if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, "OpenCode")
+-    setTerminalTitle(renderer, `OC | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
++    if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, "HARVIS")
++    setTerminalTitle(renderer, `HARVIS | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
+   }
+   setTitle(input.sessionTitle)
+   const theme = await resolveRunTheme(renderer, tuiConfig.theme, mono)
+diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
+index 74389ff3..1431ef9c 100644
+--- a/packages/tui/src/routes/home.tsx
++++ b/packages/tui/src/routes/home.tsx
+@@ -137,7 +137,7 @@ function UpdateNotification(props: { width: number }) {
+   })
+ 
+   return (
+-    <Show when={update.notification()} keyed>
++    <Show when={false && update.notification()} keyed>
+       {(state) => {
+         const remote = state.source === "server" && state.remote
+         return (
+diff --git a/packages/tui/src/routes/session/permission.tsx b/packages/tui/src/routes/session/permission.tsx
+index 3618f19e..fd43b07f 100644
+--- a/packages/tui/src/routes/session/permission.tsx
++++ b/packages/tui/src/routes/session/permission.tsx
+@@ -325,7 +325,7 @@ function RejectPrompt(props: {
+           <text fg={theme.text.base}>Reject permission</text>
+         </box>
+         <box paddingLeft={1}>
+-          <text fg={theme.text.muted}>Tell OpenCode what to do differently</text>
++          <text fg={theme.text.muted}>Tell HARVIS what to do differently</text>
+         </box>
+       </box>
+       <box
+diff --git a/packages/tui/src/theme/index.ts b/packages/tui/src/theme/index.ts
+index 3c0e2490..dc906c44 100644
+--- a/packages/tui/src/theme/index.ts
++++ b/packages/tui/src/theme/index.ts
+@@ -43,6 +43,7 @@ function listThemes(): Record<string, ThemeDocumentSource> {
+     ...DEFAULT_THEMES,
+     opencode: getOpenCodeTheme(),
+     "opencode-classic": getOpenCodeClassicTheme(),
++    harvis: getOpenCodeTheme(),
+     ...customThemes,
+   }
+   return {
+diff --git a/packages/tui/src/util/error.ts b/packages/tui/src/util/error.ts
+index 33dff7be..083f647b 100644
+--- a/packages/tui/src/util/error.ts
++++ b/packages/tui/src/util/error.ts
+@@ -24,8 +24,8 @@ export function cliErrorMessage(input: unknown): string | undefined {
+     return [
+       `Model not found: ${field(model, "providerID")}/${field(model, "modelID")}`,
+       ...(suggestions.length ? ["Did you mean: " + suggestions.join(", ")] : []),
+-      "Try: `opencode models` to list available models",
+-      "Or check your config (opencode.json) provider/model names",
++      "Try: `harvis models` to list available models",
++      "Or check your config (harvis.json) provider/model names",
+     ].join("\n")
+   }
+ 
+diff --git a/packages/tui/src/util/presentation.ts b/packages/tui/src/util/presentation.ts
+index d6416a02..67441a85 100644
+--- a/packages/tui/src/util/presentation.ts
++++ b/packages/tui/src/util/presentation.ts
+@@ -33,10 +33,10 @@ export function epilogue(input: { readonly session?: SessionEpilogue; readonly u
+     ...wordmark("  "),
+     "",
+     ...(input.updatedVersion
+-      ? [`  ${dim}Run ${reset}${bold}opencode${reset}${dim} to use ${reset}${bold}${input.updatedVersion}${reset}`, ""]
++      ? [`  ${dim}Run ${reset}${bold}harvis${reset}${dim} to use ${reset}${bold}${input.updatedVersion}${reset}`, ""]
+       : []),
+     ...(input.session
+-      ? [row("Session", input.session.title), row("Continue", `opencode -s ${input.session.sessionID}`), ""]
++      ? [row("Session", input.session.title), row("Continue", `harvis -s ${input.session.sessionID}`), ""]
+       : []),
+   ].join("\n")
+ }
+diff --git a/packages/tui/src/util/tool-display.ts b/packages/tui/src/util/tool-display.ts
+index 0d565670..80873d84 100644
+--- a/packages/tui/src/util/tool-display.ts
++++ b/packages/tui/src/util/tool-display.ts
+@@ -40,6 +40,7 @@ export function executeCallSummary(call: ExecuteCall) {
+ export function webSearchProviderName(provider: unknown) {
+   if (typeof provider !== "string" || !provider) return ""
+   if (provider === "opencode") return "OpenCode"
++  if (provider === "harvis") return "HARVIS"
+   return `${provider[0].toUpperCase()}${provider.slice(1)}`
+ }
+ 
+diff --git a/packages/util/src/global.ts b/packages/util/src/global.ts
+index 5fe51f82..ad08fbd9 100644
+--- a/packages/util/src/global.ts
++++ b/packages/util/src/global.ts
+@@ -9,7 +9,9 @@ import { roots } from "#global-roots"
+ import { Flock } from "./flock.js"
+ import { makeGlobalNode } from "./effect/app-node.js"
+ 
+-const app = "opencode"
++// HARVIS Rebrand: keep the app roots separate from ~/.config/opencode so the
++// user's existing OpenCode setup is never touched.
++const app = "harvis"
+ const { data, cache, config, state, tmp } = roots(app)
+ 
+ const paths = {

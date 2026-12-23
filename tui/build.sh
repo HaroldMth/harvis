@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Build the HARVIS TUI (rebranded OpenCode) as a standalone binary.
+#
+#   bash tui/build.sh              # clone/update, patch, build, install
+#   bash tui/build.sh --clean      # discard local source edits first
+#
+# Output: ~/.harvis/bin/harvis-tui  (+ ~/.local/bin/harvis symlink)
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PATCH_FILE="$REPO_ROOT/tui/patches/rebrand-harvis.patch"
+SRC_DIR="${HARVIS_TUI_SRC:-$HOME/.harvis/src/opencode}"
+CACHE_CLONE="${HARVIS_TUI_CLONE:-/tmp/opencode-src}"
+UPSTREAM="${HARVIS_TUI_UPSTREAM:-https://github.com/anomalyco/opencode.git}"
+# Pinned commit the patch was made against. Bump this and the patch together.
+PINNED_COMMIT="78d1c75d435130009aed5406943a2a583c0fe1e5"
+BIN_DIR="$HOME/.harvis/bin"
+BIN_NAME="harvis-tui"
+BUN_BIN="${HARVIS_BUN:-$HOME/.bun/bin/bun}"
+
+log() { printf '\033[1m[build]\033[0m %s\n' "$*"; }
+die() { printf '\033[31m[build] %s\033[0m\n' "$*" >&2; exit 1; }
+
+[ -x "$BUN_BIN" ] || die "bun not found at $BUN_BIN (set HARVIS_BUN)"
+[ -f "$PATCH_FILE" ] || die "patch missing: $PATCH_FILE"
+
+mkdir -p "$SRC_DIR" "$BIN_DIR"
+
+# ── 1. Get the pinned source tree ────────────────────────────────────────────
+if [ ! -d "$SRC_DIR/.git" ]; then
+  if [ -d "$CACHE_CLONE/.git" ]; then
+    log "copying $CACHE_CLONE -> $SRC_DIR"
+    rsync -a "$CACHE_CLONE/" "$SRC_DIR/"
+  else
+    log "cloning $UPSTREAM"
+    git clone --filter=blob:none "$UPSTREAM" "$SRC_DIR"
+  fi
+fi
+
+cd "$SRC_DIR"
+
+if [ "${1:-}" = "--clean" ]; then
+  log "discarding local source edits"
+  git checkout -- .
+fi
+
+CURRENT="$(git rev-parse HEAD 2>/dev/null || echo none)"
+if [ "$CURRENT" != "$PINNED_COMMIT" ]; then
+  log "checking out pinned commit $PINNED_COMMIT"
+  git fetch --depth=1 origin "$PINNED_COMMIT" 2>/dev/null || true
+  git checkout --force "$PINNED_COMMIT" 2>/dev/null || die "cannot check out $PINNED_COMMIT"
+fi
+
+# ── 2. Apply the HARVIS rebrand patch ────────────────────────────────────────
+if git apply --reverse --check "$PATCH_FILE" 2>/dev/null; then
+  log "rebrand patch already applied"
+elif git apply --check "$PATCH_FILE" 2>/dev/null; then
+  log "applying rebrand patch"
+  git apply "$PATCH_FILE"
+else
+  die "rebrand patch does not apply to this source tree. Run: bash tui/build.sh --clean"
+fi
+
+# ── 2b. Install the HARVIS attachment cards ─────────────────────────────────
+log "installing attachment cards"
+"${HARVIS_PYTHON:-python3}" "$REPO_ROOT/tui/patches/apply-attachment-cards.py" "$SRC_DIR"
+
+# ── 3. Install dependencies and compile ──────────────────────────────────────
+export PATH="$(dirname "$BUN_BIN"):$PATH"
+log "bun install"
+"$BUN_BIN" install
+
+log "compiling single-file CLI (this takes a few minutes)"
+# --skip-install: `bun install` above already fetched the host native packages.
+# build.ts would otherwise re-resolve @opentui/core + @opencode/pty for every OS.
+"$BUN_BIN" run --cwd packages/cli script/build.ts --single --skip-web-ui --skip-install
+
+# ── 4. Install the binary ────────────────────────────────────────────────────
+SUFFIX="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')"
+CANDIDATES=(
+  "packages/cli/dist/cli-${SUFFIX}/bin/opencode"
+  "packages/cli/dist/opencode-${SUFFIX}/bin/opencode"
+)
+SRC_BIN=""
+for candidate in "${CANDIDATES[@]}"; do
+  [ -x "$candidate" ] && SRC_BIN="$candidate" && break
+done
+[ -n "$SRC_BIN" ] || SRC_BIN="$(find packages/cli/dist -type f -name opencode -perm -u+x 2>/dev/null | head -n 1)"
+[ -n "$SRC_BIN" ] || die "compiled binary not found under packages/cli/dist"
+
+install -m 0755 "$SRC_BIN" "$BIN_DIR/$BIN_NAME"
+log "installed $BIN_DIR/$BIN_NAME"
+
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/harvis" <<EOF
+#!/usr/bin/env bash
+export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-\$HOME/.harvis/opencode.json}"
+export OPENCODE_CONFIG_DIR="\${OPENCODE_CONFIG_DIR:-\$HOME/.harvis/tui}"
+export HARVIS_BRIDGE_URL="\${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
+export HARVIS_WORKSPACE_URL="\${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
+exec "$BIN_DIR/$BIN_NAME" "\$@"
+EOF
+chmod 0755 "$HOME/.local/bin/harvis"
+log "installed wrapper ~/.local/bin/harvis -> $BIN_DIR/$BIN_NAME"
+
+"$BIN_DIR/$BIN_NAME" --version >/dev/null 2>&1 || die "binary smoke test failed"
+log "done: $("$BIN_DIR/$BIN_NAME" --version 2>&1 | head -n 1)"

@@ -1,8 +1,8 @@
 # HARVIS
 
-A local AI agent for your Linux desktop. Talk to it from a desktop window, by voice, or from Telegram. It can run commands, read your screen, click things, browse the web, write code, and report back when the job is done.
+A local AI agent for your Linux desktop. Talk to it in a terminal, by voice, or from Telegram. It can run commands, read your screen, click things, browse the web, write code, and report back when the job is done.
 
-Under the hood it's an agent loop with real tools: the model decides what to do, calls tools, looks at the results, and decides when it's finished.
+The terminal interface is a rebranded build of [OpenCode](https://github.com/anomalyco/opencode) (MIT), so you get its agent loop and TUI. Model calls go through a small local bridge to the HARVIS provider chain, and HARVIS-only tools (screen, desktop, planner, Telegram) are exposed to the agent over MCP.
 
 > **Status:** early, built on a KDE Plasma / Wayland, Arch-based setup. Desktop vision is Linux-specific (see [Platform notes](#platform-notes)). The LLM provider layer is being reworked, so provider names and keys may change.
 
@@ -16,7 +16,8 @@ Under the hood it's an agent loop with real tools: the model decides what to do,
 - Planner that writes `BUILD`, `IMPLEMENTATION`, `REFACTOR` or `FIX` plans and waits for your approval in Telegram
 
 **Interfaces**
-- **Desktop GUI:** PyQt6 window with a React UI, voice input, and a global hotkey toggle
+- **Terminal UI (`harvis-tui`):** works locally and over SSH/tmux, no Qt or Chromium, about 40 MB of RAM
+- **Bridge daemon:** OpenAI-compatible HTTP server on `127.0.0.1:18790` plus a stdio MCP server, safe to run under systemd
 - **Telegram bot:** chat, run tasks, approve plans, open a live shell
 - **Voice:** faster-whisper speech-to-text, Silero VAD, Edge TTS (Google TTS and espeak-ng as fallbacks)
 - **Heartbeat daemon (optional):** checks your desktop context now and then and may message you on its own
@@ -45,7 +46,11 @@ pip install -r requirements.txt
 playwright install chromium
 
 cp .env.example .env    # then fill it in
+
+bash tui/build.sh       # builds ~/.harvis/bin/harvis-tui (needs bun)
 ```
+
+`bun` (`curl -fsSL https://bun.sh/install | bash`) is only needed to build the terminal UI. The build clones OpenCode at a pinned commit into `~/.harvis/src/opencode`, applies `tui/patches/rebrand-harvis.patch`, and installs the binary.
 
 **System packages** (Arch names):
 
@@ -60,12 +65,6 @@ curl -L -o audio/silero_vad.onnx \
   https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx
 ```
 
-**Desktop UI** (built once, loaded by the GUI):
-
-```bash
-cd ui && npm install && npm run build && cd ..
-```
-
 **Puter speech-to-text fallback** (optional):
 
 ```bash
@@ -75,13 +74,69 @@ npm install
 ## Run
 
 ```bash
-python main.py                      # desktop GUI + voice
+python main.py                      # terminal UI (starts the bridge if needed)
+python main.py ~/projects/my_app    # terminal UI in a directory
+python main.py --serve              # headless bridge daemon (systemd)
 python -m telegram_bot.bot          # Telegram bot
 python -m brain.heartbeat           # proactive daemon (optional)
 python -m brain.heartbeat --force   # fire a single heartbeat now
 ```
 
-For a global hotkey, bind `scripts/trigger.sh` in your desktop's shortcut settings. It toggles the HARVIS window through `/tmp/harvis.sock`.
+`python main.py` writes `~/.harvis/opencode.json` (provider `harvis` + MCP server `harvis-tools`) and runs `~/.harvis/bin/harvis-tui`. If the binary is missing it prints the build command, or builds it with `--build`.
+
+For a global hotkey, bind `scripts/trigger.sh` in your desktop's shortcut settings. It signals `/tmp/harvis.sock`.
+
+### Bridge and MCP
+
+`brain/bridge.py` serves an OpenAI-compatible API on `127.0.0.1:18790/v1`: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (JSON and SSE). OpenCode's messages, `tools`, `tool_calls` and `tool_call_id` fields are forwarded unchanged to the provider chain (Directionally Local pool, then Groq 120B, then Groq Qwen, then Gemini), with the same cooldowns as `brain/router.py`.
+
+`brain/mcp_server.py` is a stdio MCP server (`python -m brain.mcp_server`) that gives the agent HARVIS-only tools: screenshots and screen analysis, `desktop_aim`, `desktop_look`, `desktop_click_*`, `desktop_press_keys`, `desktop_type`, `send_telegram`, clipboard, media and volume control, `weather`, `system_info`, `session_manager`, `battery_status` and `harvis_create_plan`. Shell, file read/write, glob and grep come from OpenCode itself.
+
+## Workspace, attachments and the virtual desktop
+
+HARVIS has four chat surfaces that share one attachment contract: the TUI,
+the Telegram bot, the mobile app and the Workspace web UI.
+
+```bash
+python main.py --workspace          # http://127.0.0.1:18793
+```
+
+* **Attachment cards** — the model calls the MCP tool
+  `harvis_send_attachment` with `file_path`, `title`, `summary`, `kind`
+  (`auto` by default) and **0-2** buttons `{label, prompt, style, confirm}`.
+  Records live in `~/.harvis/attachments/`. Clicking a button logs
+  `▶ Action: <label>` and feeds its `prompt` back as a new turn.
+* **15 viewer kinds** — markdown, image, html, diff, log, config, table, code,
+  audio, video, diagram, pdf, archive, sqlite and a fallback. Reads are
+  read-only and sandboxed: secret stores (`~/.tokens`, `~/.ssh`, private keys,
+  browser profiles) are denied, archives are never extracted, and SQLite is
+  opened with `mode=ro&immutable=1`.
+* **Isolated virtual desktop** — `brain/virtual_desktop.py` runs an offscreen
+  browser (headless Playwright, or `kwin_wayland --virtual` plus a real Chrome
+  driven over CDP) with a persistent profile at `~/.harvis/chrome-profile`.
+  It never switches KWin virtual desktops or focuses a window on Harold's live
+  screen. Viewers start in **`read_only` (Watch Only)**; **Take Control**
+  (`interactive`) enables input, and switching back is one tap. MCP tools:
+  `vdesk_status`, `vdesk_start`, `vdesk_stop`, `vdesk_set_mode`,
+  `vdesk_open_app`, `vdesk_screenshot`, `vdesk_click`, `vdesk_type`,
+  `vdesk_press_keys`, `vdesk_scroll`, `vdesk_record_clip`.
+* **Search** — `web_search` tries Tavily (`TAVILY_API_KEY`) then Exa
+  (`EXA_API_KEY`) before SearXNG/DuckDuckGo, so routine research avoids
+  Google CAPTCHAs.
+
+Companion endpoints (authenticated like every other `/companion/*` route):
+
+```
+GET  /companion/attachments
+GET  /companion/attachments/<id>/view
+GET  /companion/attachments/<id>/raw
+POST /companion/attachments/<id>/action   {"index":0,"confirm":false}
+GET  /companion/vdesk/status
+POST /companion/vdesk/mode                {"mode":"read_only|interactive"}
+GET  /companion/vdesk/stream              (MJPEG)
+POST /companion/vdesk/input               {"events":[...]}   (403 in read_only)
+POST /companion/vdesk/open                {"app":"chrome","url":"..."}
+```
 
 ## Configuration
 
@@ -119,7 +174,7 @@ Runtime state (sessions, plans, logs, the chat database) lives in `~/.harvis/`, 
 
 HARVIS has real shell access on your machine. Treat it that way.
 
-- Commands matching a destructive keyword list (`rm`, `dd`, `mkfs`, `shutdown`, `reboot`, ...) need confirmation. The GUI shows a prompt. In daemon or Telegram mode nobody can answer, so they are **denied** unless `HARVIS_AUTO_APPROVE=1`.
+- Commands matching a destructive keyword list (`rm`, `dd`, `mkfs`, `shutdown`, `reboot`, ...) need confirmation. OpenCode asks in the TUI. In daemon or Telegram mode nobody can answer, so they are **denied** unless `HARVIS_AUTO_APPROVE=1`.
 - That's a keyword filter, not a sandbox. Don't rely on it to stop a confused or hostile model.
 - The Telegram bot fails closed: with `TELEGRAM_ALLOWED_USERS` empty, nobody gets in.
 - Telegram shell mode runs commands as your user. `HARVIS_SHELL_UNRESTRICTED=1` removes its safety filter entirely.
@@ -149,9 +204,11 @@ def handler(args) -> dict:
 ## Project layout
 
 ```
-main.py             desktop entry point (GUI, voice, hotkey IPC)
+main.py             entry point: --serve bridge daemon, or the terminal UI
 config.py           env loading and keys
-gui.py, ui/         PyQt6 shell and React interface
+brain/bridge.py     OpenAI-compatible HTTP bridge for the TUI (port 18790)
+brain/mcp_server.py stdio MCP server with HARVIS-only tools
+tui/                build.sh + rebrand patch for the OpenCode-based binary
 brain/              agent harness, router, providers, planner, heartbeat, state
 tools/              tool registry, shell, files, browser, desktop vision, plugins/
 subagents/          FRIDAY, EDITH, runner (git-worktree isolation)
