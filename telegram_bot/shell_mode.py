@@ -395,10 +395,12 @@ async def finish_session(update, user_id, io, extra_user_msg_ids=()):
     # Only clean up once the summary is safely delivered; otherwise the output would be gone.
     if sent is not None:
         ids = list(dict.fromkeys(sess.user_msg_ids + sess.bubble_ids + list(extra_user_msg_ids)))
-        try:
-            await io.delete_many(update.effective_chat.bot, update.effective_chat.id, ids)
-        except Exception as e:
-            logger.warning(f"shell cleanup failed: {e}")
+        tg_bot = getattr(update.effective_chat, "bot", None) or (update.get_bot() if hasattr(update, "get_bot") else None)
+        if tg_bot is not None and update.effective_chat is not None:
+            try:
+                await io.delete_many(tg_bot, update.effective_chat.id, ids)
+            except Exception as e:
+                logger.warning(f"shell cleanup failed: {e}")
 
     # Hand over to HARVIS: memory note + the working directory as the project directory.
     try:

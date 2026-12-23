@@ -55,6 +55,7 @@ KEYMAP = {
 
 def _sh(cmd: str, timeout: int = 15) -> str:
     """Executes a shell command safely and returns captured stdout+stderr."""
+    from tools.session import graphical_env
     try:
         r = subprocess.run(
             cmd,
@@ -62,6 +63,7 @@ def _sh(cmd: str, timeout: int = 15) -> str:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=graphical_env(),
         )
         return (r.stdout + r.stderr).strip()
     except subprocess.TimeoutExpired:
@@ -316,13 +318,10 @@ if not os.path.exists(WCU_BIN):
 
 def _wcu(*args, timeout: int = 15) -> tuple[int, str]:
     """Execute wayland-computer command using instant input style."""
+    from tools.session import graphical_env
     env = {
-        **os.environ,
+        **graphical_env(),
         "WCU_INPUT_STYLE": "instant",
-        "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY", "wayland-0"),
-        "DISPLAY": os.environ.get("DISPLAY", ":0"),
-        "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000"),
-        "DBUS_SESSION_BUS_ADDRESS": os.environ.get("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
     }
     cmd = [WCU_BIN, *(str(a) for a in args)]
     try:

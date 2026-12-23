@@ -48,8 +48,9 @@ def round_half_up(v: float) -> int:
 
 def run(cmd, timeout=10):
     """Run an argv list (no shell). Returns (returncode, stdout+stderr stripped)."""
+    from tools.session import graphical_env
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=graphical_env())
     except subprocess.TimeoutExpired:
         return 124, f"[timeout after {timeout}s: {' '.join(map(str, cmd))}]"
     except Exception as e:  # noqa: BLE001

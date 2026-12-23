@@ -19,8 +19,10 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
-ui/node_modules/
-ui/dist/
+
+# TUI build scratch (source tree lives in ~/.harvis/src/opencode)
+tui/dist/
+tui/.build/
 
 # misc
 .vscode/
@@ -28,3 +30,18 @@ ui/dist/
 *.bak*
 *.tmp
 *.patch
+!tui/patches/*.patch
+.aider*
+
+# private / not for the public repo
+HARVIS-REPORT.md
+STATE.md
+docs/NOTES.md
+my_app/
+harvis-share-*.tar.gz
+harvis_island.zip
+*pairing_qr.png
+.pair-qr.png
+my_app/
+db/*.db-shm
+db/*.db-wal

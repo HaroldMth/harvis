@@ -155,6 +155,41 @@ class ChatIO:
             logger.error(f"document fallback failed: {e}")
             return None
 
+    async def send_voice(self, target, data: bytes, filename: str = "harvis.ogg",
+                         caption: str = "", markup=None, patient: bool = True):
+        """Send an Ogg/Opus voice note (or audio fallback) through the chat rate limiter."""
+        import io as _io
+
+        cap_html = ui.fit_html(caption, 950) if caption else ""
+        is_ogg = filename.lower().endswith((".ogg", ".oga", ".opus"))
+
+        async def go(cap_text, mode):
+            buf = _io.BytesIO(data)
+            buf.name = filename
+            kw = {
+                "caption": cap_text or None,
+                "parse_mode": mode if cap_text else None,
+                "reply_markup": markup,
+            }
+            if is_ogg and hasattr(target, "reply_voice"):
+                return await target.reply_voice(buf, **kw)
+            if hasattr(target, "reply_audio"):
+                return await target.reply_audio(buf, **kw)
+            return await target.reply_document(buf, caption=cap_text[:900] if cap_text else None, reply_markup=markup)
+
+        try:
+            return await self._call(lambda: go(cap_html, HTML), patient)
+        except Exception as e:
+            if isinstance(e, BadRequest) and _PARSE_ERR.search(str(e)):
+                try:
+                    plain_cap = ui.strip_tags(cap_html)[:950] if cap_html else ""
+                    return await self._call(lambda: go(plain_cap, None), patient)
+                except Exception as e2:
+                    logger.error(f"voice send failed after plain fallback: {e2}")
+                    return None
+            logger.error(f"voice send failed: {type(e).__name__}: {e}")
+            return None
+
     # ── editing (non-blocking, coalescing) ────────────────────────────────────
     @staticmethod
     def _key(msg):
@@ -240,7 +275,7 @@ class ChatIO:
             batch = ids[n:n + 100]
             bulk_delete = getattr(bot, "delete_messages", None)
             if bulk_delete is None:
-                for mid in batch[:15]:
+                for mid in batch:
                     try:
                         await self._call(lambda m=mid: bot.delete_message(chat_id, m))
                     except Exception as e:
@@ -249,8 +284,8 @@ class ChatIO:
             try:
                 await self._call(lambda b=batch: bulk_delete(chat_id, b))
             except Exception as e:
-                logger.info(f"bulk delete failed ({e}); deleting individually, at most 15")
-                for mid in batch[:15]:
+                logger.info(f"bulk delete failed ({e}); deleting individually")
+                for mid in batch:
                     try:
                         await self._call(lambda m=mid: bot.delete_message(chat_id, m))
                     except Exception as individual_error:

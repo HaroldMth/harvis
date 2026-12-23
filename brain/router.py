@@ -19,8 +19,7 @@ from brain.providers import (
     call_groq,
     call_mistral,
     call_gemini,
-    call_dl_sol,
-    call_dl_luna,
+    call_dl_deepseek,
     call_omegatech_secret,
     call_omegatech,
     call_pollinations,
@@ -32,10 +31,9 @@ from brain.modes import get_fallback_chain, get_engine
 from config import GROQ_API_KEY
 import requests
 
-# Provider chain (GPT-6.1 Sol -> GPT-6 Luna -> Groq 120B / Qwen -> Fallbacks)
+# Provider chain (DL DeepSeek V4.1 Flash -> Groq 120B / Qwen -> Fallbacks)
 DEEP_PROVIDERS = [
-    {"name": "dl_sol",             "func": call_dl_sol},
-    {"name": "dl_luna",            "func": call_dl_luna},
+    {"name": "dl_deepseek",        "func": call_dl_deepseek},
     {"name": "groq_120b",          "func": call_groq_120b},
     {"name": "groq",               "func": call_groq},
     {"name": "gemini",             "func": call_gemini},
@@ -76,10 +74,35 @@ def _status(name, ok):
         _BREAKER.pop(name, None)
     else:
         fails = _BREAKER.get(name, {}).get("fails", 0) + 1
-        # Primary models (dl_sol, dl_luna) get patience: don't lock them out on 1 transient hiccup
-        cooldown_threshold = 2 if name in ("dl_sol", "dl_luna") else 1
+        # Primary models get patience: don't lock them out on 1 transient hiccup
+        cooldown_threshold = 2 if name in ("dl_deepseek", "dl_sol", "dl_luna") else 1
         until = time.time() + min(BREAKER_MAX_SEC, BREAKER_BASE_SEC * 2 ** (fails - cooldown_threshold)) if fails >= cooldown_threshold else 0
         _BREAKER[name] = {"fails": fails, "until": until}
+
+
+def _trim_history_for_window(history: list, max_msgs: int) -> list:
+    """Trim long histories for low-TPM fallbacks while anchoring the active user request."""
+    if not history or len(history) <= max_msgs or max_msgs < 2:
+        return history
+    tail_start = len(history) - (max_msgs - 1)
+    while tail_start < len(history) and history[tail_start].get("role") == "tool":
+        tail_start += 1
+
+    anchor_idx = None
+    for idx in range(len(history) - 1, -1, -1):
+        msg = history[idx]
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        text = content if isinstance(content, str) else ""
+        if text.startswith("[System Guidance:") or text.startswith("[TOOL EXECUTION RESULT]"):
+            continue
+        anchor_idx = idx
+        break
+
+    if anchor_idx is None or anchor_idx >= tail_start:
+        return history[tail_start:]
+    return [history[anchor_idx]] + history[tail_start:]
 
 
 def _usable(chain):
@@ -281,7 +304,7 @@ def complete(history, system_prompt=None, mode="normal", stream_callback=None,
             else:
                 call_history = history
                 if name in ("groq", "groq_120b") and len(history) > 6:
-                    call_history = history[-6:]
+                    call_history = _trim_history_for_window(history, 6)
 
                 kw = {}
                 if extra_tools:
@@ -436,8 +459,8 @@ def ask(session_id, prompt, role="user", use_cache=False, system_prompt=None, st
                     if model_override and name.startswith("pollinations"):
                         extra["model"] = model_override
                     call_history = history
-                    if name == "groq" and len(history) > 10:
-                        call_history = history[-10:]
+                    if name in ("groq", "groq_120b") and len(history) > 10:
+                        call_history = _trim_history_for_window(history, 10)
 
                     try:
                         res = func(call_history, system_prompt=system_prompt, stream_callback=stream_callback, **extra)

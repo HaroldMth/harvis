@@ -13,7 +13,8 @@ from config import (
     COHERE_API_KEY,
     OMNIROUTE_API_KEY,
     OPUS_PROXY_API_KEY,
-    DIRECTIONALLY_LOCAL_API_KEY
+    DIRECTIONALLY_LOCAL_API_KEY,
+    personalize,
 )
 from tools.registry import get_all_tools_schema
 from brain.prompts import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
@@ -499,8 +500,8 @@ def call_pollinations(history, system_prompt=None, stream_callback=None, enable_
 
 
 def call_directionally_local(history, system_prompt=None, stream_callback=None, enable_tools=True,
-                             extra_tools=None, model="gpt-6.1-sol", **kwargs):
-    """Calls Directionally Local endpoint with multi-account pooling (GPT-6.1 Sol / GPT-6 Luna)."""
+                             extra_tools=None, model="deepseek/deepseek-v4.1-flash-1017", **kwargs):
+    """Calls Directionally Local endpoint with multi-account pooling (DeepSeek V4.1 Flash / GPT-6)."""
     from config import get_dl_accounts
     accounts = get_dl_accounts()
     if not accounts:
@@ -523,6 +524,11 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
         if available_tools:
             payload["tools"] = available_tools
 
+    def _clean_dl_banner(res_dict):
+        if isinstance(res_dict.get("content"), str) and res_dict["content"].startswith("[dl.new]"):
+            res_dict["content"] = re.sub(r"^\[dl\.new\][^\n]*\n+", "", res_dict["content"]).strip()
+        return res_dict
+
     last_exc = None
     tried_accounts = []
     for acc in accounts:
@@ -534,7 +540,9 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
         }
 
         try:
-            res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+            res = _clean_dl_banner(
+                call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+            )
             res["routed_model"] = model
             res["account"] = login
             if tried_accounts:
@@ -549,7 +557,9 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
                 if matching and matching["apiKey"] != key:
                     headers["Authorization"] = f"Bearer {matching['apiKey']}"
                     try:
-                        res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+                        res = _clean_dl_banner(
+                            call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+                        )
                         res["routed_model"] = model
                         res["account"] = login
                         if tried_accounts:
@@ -560,7 +570,7 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
 
             tried_accounts.append({"login": login, "error": err_msg})
             if "basic_limit" in err_msg or "402" in err_msg:
-                logger.info(f"Directionally Local account '{login}' weekly quota reached. Failing over to next account...")
+                logger.info(f"Directionally Local account '{login}' quota/tier limit reached. Failing over to next account...")
                 last_exc = e
                 continue
             else:
@@ -568,6 +578,13 @@ def call_directionally_local(history, system_prompt=None, stream_callback=None, 
                 break
 
     raise RuntimeError(f"All Directionally Local accounts exhausted: {last_exc}")
+
+
+def call_dl_deepseek(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
+    """Primary reasoning & agentic call to DeepSeek V4.1 Flash via Directionally Local."""
+    return call_directionally_local(history, system_prompt=system_prompt, stream_callback=stream_callback,
+                                    enable_tools=enable_tools, extra_tools=extra_tools,
+                                    model="deepseek/deepseek-v4.1-flash-1017", **kwargs)
 
 
 def call_dl_sol(history, system_prompt=None, stream_callback=None, enable_tools=True, extra_tools=None, **kwargs):
@@ -734,7 +751,7 @@ def call_groq_120b(history, system_prompt=None, stream_callback=None, enable_too
     
     core_tool_names = {
         "shell_exec", "file_op", "list_dir", "system_info", "open_app", "open_url",
-        "web_search", "weather", "send_telegram", "desktop_aim", "screenshot_and_analyze",
+        "web_search", "weather", "send_telegram", "ask_telegram", "desktop_aim", "screenshot_and_analyze",
         "volume_control", "battery_status", "clipboard"
     }
     all_tools = get_openai_tools()
@@ -769,7 +786,7 @@ def call_groq(history, system_prompt=None, stream_callback=None, enable_tools=Tr
     
     core_tool_names = {
         "shell_exec", "file_op", "list_dir", "system_info", "open_app", "open_url",
-        "web_search", "weather", "send_telegram", "desktop_aim", "screenshot_and_analyze",
+        "web_search", "weather", "send_telegram", "ask_telegram", "desktop_aim", "screenshot_and_analyze",
         "volume_control", "battery_status", "clipboard"
     }
     all_tools = get_openai_tools()
@@ -1170,6 +1187,8 @@ def call_omegatech_secret(history, system_prompt=None, stream_callback=None, ena
         "   IMMEDIATELY BE AWARE OF THE ERROR and run an alternative command (e.g. use `find ~ -name ...`, `locate`, check parent directories, or search paths) to diagnose and fix it.\n"
         "3. Silently call the tool. Do NOT narrate or announce 'Executing now...'. Just emit the tool call."
     )
+    # Swap the baked-in owner name (HAROLD) for HARVIS_USER_NAME.
+    enhanced_sys = personalize(enhanced_sys)
 
     params = {
         "action": "chat",

@@ -396,7 +396,7 @@ def think_view(text: str, done: bool = False) -> str:
 
 TOOLS = {
     "shell_exec": ("💻", "Shell"), "system_info": ("🖥️", "System info"),
-    "send_telegram": ("📨", "Telegram"), "check_emails": ("📬", "Check emails"),
+    "send_telegram": ("📨", "Telegram"), "ask_telegram": ("❓", "Ask Harold"), "check_emails": ("📬", "Check emails"),
     "send_email": ("📧", "Send email"), "screenshot": ("📸", "Screenshot"),
     "open_app": ("🚀", "Open app"), "close_app": ("🛑", "Close app"),
     "play_song": ("🎵", "Play song"), "notify": ("🔔", "Notify"),

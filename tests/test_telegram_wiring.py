@@ -93,6 +93,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(harness, "dispatch", lambda n, a: {"success": True, "output": f"ran {a.get('cmd')}"})
     monkeypatch.setattr(tio, "get_io", lambda cid: tio.ChatIO(gap=0.0, margin=0.0))
     bot.RUNNING.clear(); bot.QUEUES.clear(); bot.ACTIVE_CANCELS.clear()
+    bot.ACTIVE_RUNNERS.clear(); bot.ACTIVE_STEERS.clear(); bot.ACTIVE_TASK_STATE.clear()
+    bot.VOICE_USERS.clear()
+    monkeypatch.setattr(bot, "VOICE_MODE_FILE", str(tmp_path / "voice_mode.json"))
 
     class TM(TaskManager):
         def __init__(self, tid, **kw):
@@ -195,6 +198,7 @@ def test_parse_error_falls_back_to_plain_text_once(env, monkeypatch):
 
 
 def test_message_during_a_running_task_is_queued_not_cancelling_it(env, monkeypatch):
+    monkeypatch.setattr(bot, "NEW_MSG_POLICY", "queue")
     tg = FakeTG()
     order = []
     scripts = {"first": iter([call("shell_exec", cmd="ls a"), call("finish", success=True, summary="FIRST done")]),
@@ -203,7 +207,6 @@ def test_message_during_a_running_task_is_queued_not_cancelling_it(env, monkeypa
 
     async def go():
         u1, u2 = make_update(tg), make_update(tg)
-        gate = asyncio.Event()
 
         def fake_complete(history, **k):
             state["calls"] += 1
@@ -228,8 +231,71 @@ def test_message_during_a_running_task_is_queued_not_cancelling_it(env, monkeypa
     assert texts.index(next(t for t in texts if "FIRST" in t)) < texts.index(next(t for t in texts if "SECOND" in t))
 
 
+def test_message_during_a_running_task_steers_straight_in_without_queuing(env, monkeypatch):
+    tg = FakeTG()
+    seen_histories = []
+
+    async def go():
+        u1, u2 = make_update(tg), make_update(tg)
+
+        def fake_complete(history, **k):
+            seen_histories.append([dict(m) for m in history])
+            if len(seen_histories) == 1:
+                fut = asyncio.run_coroutine_threadsafe(bot.submit_query(u2, None, "focus on nginx"), loop)
+                fut.result(timeout=5)
+                return call("shell_exec", cmd="ls")
+            return call("finish", success=True, summary="Handled nginx straight away")
+
+        monkeypatch.setattr(router, "complete", fake_complete)
+        loop = asyncio.get_running_loop()
+        await bot.submit_query(u1, None, "check server")
+
+    asyncio.run(go())
+    assert not tg.finals("Queued")
+    assert tg.finals("Handled nginx straight away")
+    assert any("focus on nginx" in str(m.get("content", "")) for m in seen_histories[1])
+
+
 def test_clean_response_keeps_real_javascript_but_drops_react_ui():
     js = "Here:\n```js\nconst a = [1,2].map(x => x * 2);\nconsole.log(a);\n```\nDone"
     assert "console.log" in bot.clean_response(js)
     ui_blob = "Intro\n```jsx\nimport React from 'react';\nexport default function A(){return <div className='x'/>}\n```"
     assert "export default" not in bot.clean_response(ui_blob)
+
+
+def test_saved_history_strips_raw_think_tags(env, monkeypatch):
+    tg = FakeTG()
+    run([{"type": "text", "content": "<think>secret reasoning</think>Clean final answer"}], env, monkeypatch, tg=tg)
+    saved = env["saved"]
+    assistant_msgs = [c for role, c in saved if role == "assistant"]
+    assert assistant_msgs == ["Clean final answer"]
+    assert "<think>" not in assistant_msgs[0]
+
+
+def test_files_touched_summary_reaches_the_prompt_and_uses_the_harness_session_id(env, monkeypatch):
+    """The summary is only useful if it is (a) actually in the prompt and (b) looked up under the
+    same id the harness records touched files against. HarnessRunner is given `active_sid`, while
+    the db id above is `telegram_<uid>_<sid>` — reading the wrong one returns "" and silently
+    disables the whole feature."""
+    import brain.continuity as continuity
+    asked_for = []
+
+    def fake_summary(session_id, *a, **k):
+        asked_for.append(session_id)
+        return "SENTINEL-FILES-TOUCHED"
+
+    monkeypatch.setattr(continuity, "build_files_touched_summary", fake_summary)
+    tg, seen = run([{"type": "text", "content": "ok"}], env, monkeypatch)
+
+    flat = [str(m["content"]) for m in seen[0]]
+    assert any("SENTINEL-FILES-TOUCHED" in f for f in flat), "summary never made it into the prompt"
+    assert asked_for == ["general"], f"looked up the wrong session id: {asked_for}"
+
+
+def test_files_touched_summary_is_skipped_when_empty(env, monkeypatch):
+    """No touched files -> no empty stub turn in the prompt."""
+    import brain.continuity as continuity
+    monkeypatch.setattr(continuity, "build_files_touched_summary", lambda *a, **k: "")
+    tg, seen = run([{"type": "text", "content": "ok"}], env, monkeypatch)
+    flat = [str(m["content"]) for m in seen[0]]
+    assert not any("Files touched earlier" in f for f in flat)

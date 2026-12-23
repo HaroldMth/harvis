@@ -1,5 +1,3 @@
-PyQt6
-PyQt6-WebEngine
 python-dotenv
 numpy
 requests
