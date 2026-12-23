@@ -53,6 +53,13 @@ DB_PATH = HARVIS_SESSIONS / "harvis.db"
 BUSY_FILE = HARVIS_SESSIONS / "busy_state.json"
 STATE_FILE = HARVIS_DIR / "STATE.md"
 
+# TUI (rebranded OpenCode) — binary, config and build sources
+HARVIS_BIN = HARVIS_DIR / "bin"
+HARVIS_TUI_BIN = HARVIS_BIN / "harvis-tui"
+TUI_CONFIG_FILE = HARVIS_DIR / "opencode.json"
+TUI_CONFIG_DIR = HARVIS_DIR / "tui"
+HARVIS_SRC = HARVIS_DIR / "src"
+
 # Logs
 HARVIS_LOGS = HARVIS_DIR / "logs"
 
@@ -75,6 +82,8 @@ def ensure_dirs():
         HARVIS_DOWNLOADS,
         HARVIS_TMP,
         HARVIS_SESSIONS,
+        HARVIS_BIN,
+        HARVIS_SRC,
         HARVIS_LOGS,
         HARVIS_PLANS,
         HARVIS_PLUGINS,

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>HARVIS Workspace</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1f2630;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--err:#f85149}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+header b{color:var(--acc);letter-spacing:.5px}
+.tab{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);cursor:pointer}
+.tab.on{border-color:var(--acc);color:var(--acc)}
+main{flex:1;display:flex;min-height:0}
+#view-left{flex:1;display:flex;flex-direction:column;min-width:0}
+#timeline{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+#composer{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);background:var(--panel)}
+#composer textarea{flex:1;resize:none;height:52px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button.primary{background:#1f6feb;border-color:#1f6feb}button.small{padding:3px 8px;font-size:12px}
+.msg{max-width:80%;padding:10px 12px;border-radius:10px;background:var(--panel2);white-space:pre-wrap;word-break:break-word}
+.msg.user{align-self:flex-end;background:#1f6feb22;border:1px solid #1f6feb55}
+.msg.assistant{align-self:flex-start;border:1px solid var(--line)}
+.msg.action{align-self:center;color:var(--warn);font-size:12px}
+.card{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px;display:flex;flex-direction:column;gap:6px}
+.card .top{display:flex;gap:8px;align-items:center}
+.badge{font-size:11px;padding:1px 7px;border-radius:999px;background:#1f6feb33;color:var(--acc);border:1px solid #1f6feb55;text-transform:uppercase}
+.card h4{margin:0;font-size:14px}.card p{margin:0;color:var(--muted);font-size:12px}
+.btns{display:flex;gap:6px;flex-wrap:wrap}.btns .primary{background:#1f6feb;border-color:#1f6feb}
+#viewer{width:46%;min-width:320px;border-left:1px solid var(--line);background:var(--panel);display:none;flex-direction:column}
+#viewer.on{display:flex}
+#viewer header{padding:8px 10px;justify-content:space-between}
+#viewerBody{flex:1;overflow:auto;padding:12px}
+pre{background:#0b0f14;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font:12px/1.45 JetBrainsMono,ui-monospace,monospace}
+.code-line{display:flex}.code-line .ln{width:38px;flex:none;text-align:right;padding-right:8px;color:var(--muted);user-select:none}
+table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid var(--line);padding:4px 6px;text-align:left}th{background:var(--panel2);cursor:pointer}
+input,select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--line);font-size:11px;cursor:pointer;margin-right:4px}
+.pill.on{border-color:var(--acc);color:var(--acc)}
+.diff-add{background:#3fb95022;color:#7ee787}.diff-del{background:#f8514922;color:#ff7b72}
+#vd{flex:1;display:none;flex-direction:column;gap:10px;padding:12px}
+#vd.on{display:flex}
+#vdBar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#vdFrame{flex:1;background:#000;border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative}
+#vdFrame img{max-width:100%;max-height:100%;cursor:crosshair}
+.chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px} .chip.on{background:#3fb95022;color:var(--ok);border-color:var(--ok)}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:20}
+.modal.on{display:flex}.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;max-width:420px}
+img.zoom{transition:transform .1s}
+</style>
+</head>
+<body>
+<header>
+  <b>HARVIS</b>
+  <div class="tab on" id="tabChat">Chat</div>
+  <div class="tab" id="tabVD">Virtual Desktop</div>
+  <span style="flex:1"></span>
+  <span class="chip" id="vdChip">read_only</span>
+</header>
+<main>
+  <div id="view-left">
+    <div id="timeline"></div>
+    <div id="composer">
+      <textarea id="prompt" placeholder="Ask HARVIS…"></textarea>
+      <button class="primary" id="send">Send</button>
+    </div>
+  </div>
+  <aside id="viewer">
+    <header><span id="viewerTitle">Viewer</span><button class="small" id="viewerClose">✕</button></header>
+    <div id="viewerBody"></div>
+  </aside>
+  <section id="vd">
+    <div id="vdBar">
+      <button id="vdStart">Start</button>
+      <button id="vdStop">Stop</button>
+      <span class="chip on" id="modeRead">Watch Only</span>
+      <button class="primary small" id="modeTake">Take Control</button>
+      <button id="vdShot">Screenshot</button>
+      <span id="vdInfo" style="color:var(--muted);font-size:12px"></span>
+    </div>
+    <div id="vdFrame"><img id="vdImg" alt="virtual desktop"/></div>
+    <div style="display:flex;gap:8px">
+      <input id="vdUrl" placeholder="https://…" style="flex:1"/>
+      <button id="vdOpen">Open in isolated Chrome</button>
+      <input id="vdText" placeholder="type text (interactive)…" style="flex:1"/>
+      <button id="vdType">Type</button>
+      <button id="vdEnter">Enter</button>
+    </div>
+  </section>
+</main>
+<div class="modal" id="modal"><div class="box">
+  <p id="modalText"></p>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+    <button id="modalCancel">Cancel</button><button class="primary" id="modalOk">Confirm</button>
+  </div>
+</div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const api=(p,m='GET',b)=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined}).then(r=>r.json());
+let seen=new Set(), selectedTab='chat';
+
+function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+function bytes(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';}
+
+async function load(){
+  const d=await api('/api/attachments');
+  const tl=$('#timeline');
+  // chat
+  for(const m of d.chat||[]){
+    const key='c'+m.ts+':'+m.role;
+    if(seen.has(key))continue; seen.add(key);
+    const el=document.createElement('div'); el.className='msg '+(m.role||'assistant');
+    el.textContent=(m.role==='action'?m.text:(m.role==='user'?'You: ':'HARVIS: ')+m.text); tl.appendChild(el);
+  }
+  // attachment cards
+  for(const a of d.data||[]){
+    if(seen.has('a'+a.id))continue; seen.add('a'+a.id);
+    tl.appendChild(card(a));
+  }
+  tl.scrollTop=tl.scrollHeight;
+}
+function card(a){
+  const el=document.createElement('div'); el.className='card';
+  const btns=(a.buttons||[]).map((b,i)=>`<button class="${b.style==='primary'?'primary':''}" data-att="${a.id}" data-idx="${i}" data-confirm="${b.confirm}">${esc(b.label)}</button>`).join('');
+  el.innerHTML=`<div class="top"><span class="badge">${esc(a.kind)}</span><h4>${esc(a.title)}</h4></div>
+    <p>${esc(a.summary||'')} · ${bytes(a.size||0)}</p>
+    <div class="btns"><button class="small" data-open="${a.id}">Open Viewer</button>${btns}</div>`;
+  return el;
+}
+document.addEventListener('click',async e=>{
+  const open=e.target.dataset.open;
+  if(open){openViewer(open);return;}
+  if(e.target.dataset.att!==undefined){
+    const id=e.target.dataset.att, idx=Number(e.target.dataset.idx), confirm=e.target.dataset.confirm==='true';
+    const go=async()=>{const r=await api(`/api/attachments/${id}/action`,'POST',{index:idx,confirm:true});
+      if(r.error){alert(r.error);return;} flash(r.log||'Action sent'); if(r.prompt){seen.clear();load();}};
+    if(confirm){showModal(`Confirm action: ${e.target.textContent}?`,go);}else{go();}
+  }
+});
+function flash(t){const tl=$('#timeline');const el=document.createElement('div');el.className='msg action';el.textContent=t;tl.appendChild(el);tl.scrollTop=tl.scrollHeight;}
+function showModal(text,cb){$('#modalText').textContent=text;$('#modal').classList.add('on');
+  $('#modalOk').onclick=()=>{$('#modal').classList.remove('on');cb();};
+  $('#modalCancel').onclick=()=>$('#modal').classList.remove('on');}
+
+async function openViewer(id){
+  $('#viewer').classList.add('on');$('#viewerTitle').textContent='Loading…';$('#viewerBody').innerHTML='';
+  try{
+    const v=await api(`/api/attachments/${id}/view`);
+    $('#viewerTitle').textContent=`${v.title} · ${v.kind}`;
+    renderViewer(v);
+  }catch(err){$('#viewerBody').innerHTML='<p>Failed: '+esc(err)+'</p>';}
+}
+$('#viewerClose').onclick=()=>$('#viewer').classList.remove('on');
+
+function renderViewer(v){
+  const b=$('#viewerBody'); const w=v.viewer||{}; const raw=`/api/attachments/${v.id}/raw`;
+  const code=(t,lang)=>`<pre>${t.split('\n').map((l,i)=>`<div class="code-line"><span class="ln">${i+1}</span><span>${esc(l)}</span></div>`).join('')}</pre>`;
+  switch(v.kind){
+    case 'markdown': b.innerHTML=md(w.text||''); break;
+    case 'image': b.innerHTML=`<img class="zoom" src="${raw}" style="max-width:100%" id="zimg"/>`; enableZoom(); break;
+    case 'html': b.innerHTML=`<div style="display:flex;gap:6px;margin-bottom:6px"><span class="pill on" id="pv">Preview</span><span class="pill" id="src">Source</span></div><div id="hbody"></div>`;
+      const frame=()=>`<iframe sandbox="allow-scripts" srcdoc="${esc(w.source||'').replace(/"/g,'&quot;')}" style="width:100%;height:70vh;border:1px solid var(--line);background:#fff"></iframe>`;
+      $('#hbody').innerHTML=frame();
+      $('#pv').onclick=()=>{$('#hbody').innerHTML=frame();};
+      $('#src').onclick=()=>{$('#hbody').innerHTML=code(w.source||'');};
+      break;
+    case 'diff': b.innerHTML=`<span class="pill on" id="uni">Unified</span><span class="pill" id="split">Split</span><div id="dbody"></div>`;
+      renderDiff(w.text||''); $('#uni').onclick=()=>renderDiff(w.text||'',false); $('#split').onclick=()=>renderDiff(w.text||'',true); break;
+    case 'log': renderLog(w); break;
+    case 'config': renderConfig(w); break;
+    case 'table': renderTable(w); break;
+    case 'code': b.innerHTML=code(w.text||''); break;
+    case 'audio': b.innerHTML=`<audio controls src="${raw}" style="width:100%"></audio>`; break;
+    case 'video': b.innerHTML=`<video controls src="${raw}" style="max-width:100%"></video>`; break;
+    case 'diagram': b.innerHTML=w.raw_url?`<img src="${raw}" style="max-width:100%"/>`:code(w.text||''); break;
+    case 'pdf': b.innerHTML=`<iframe src="${raw}" style="width:100%;height:75vh;border:1px solid var(--line)"></iframe>`; break;
+    case 'archive': renderArchive(v); break;
+    case 'sqlite': renderSqlite(w); break;
+    default: b.innerHTML=code(w.preview||'(binary)')+`<p>hex: ${esc(w.hex||'')}</p><a href="${raw}" target="_blank"><button>Open Externally</button></a>`;
+  }
+}
+function md(t){
+  let h=esc(t);
+  h=h.replace(/```(\w*)\n([\s\S]*?)```/g,(m,l,c)=>`<pre>${c}</pre>`);
+  h=h.replace(/^### (.*)$/gm,'<h3>$1</h3>').replace(/^## (.*)$/gm,'<h2>$1</h2>').replace(/^# (.*)$/gm,'<h1>$1</h1>');
+  h=h.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>');
+  h=h.replace(/^- \[( |x)\] (.*)$/gm,(m,c,t)=>`<div>${c==='x'?'☑':'☐'} ${t}</div>`);
+  h=h.replace(/^- (.*)$/gm,'<li>$1</li>').replace(/(<li>[\s\S]*?<\/li>)/g,'<ul>$1</ul>');
+  return h.replace(/\n/g,'<br>');
+}
+function renderDiff(t,split){
+  const lines=t.split('\n').map(l=>{
+    const cls=l.startsWith('+')?'diff-add':l.startsWith('-')?'diff-del':'';
+    return `<div class="code-line ${cls}"><span class="ln"></span><span>${esc(l)}</span></div>`;}).join('');
+  $('#dbody').innerHTML=`<pre>${lines}</pre>`;
+}
+function renderLog(w){
+  $('#viewerBody').innerHTML=`<div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+    <input id="lq" placeholder="search…"/>
+    <span class="pill on" data-s="ERROR">ERROR</span><span class="pill on" data-s="WARN">WARN</span><span class="pill on" data-s="INFO">INFO</span>
+    <button class="small" id="jumpErr">Jump to first error</button></div><pre id="lbody"></pre>`;
+  const all=(w.text||'').split('\n');
+  const paint=()=>{
+    const q=($('#lq').value||'').toLowerCase();
+    const active=[...document.querySelectorAll('[data-s].pill.on')].map(p=>p.dataset.s);
+    const rows=all.filter(l=>{
+      if(q && !l.toLowerCase().includes(q))return false;
+      const u=l.toUpperCase();
+      if(u.includes('ERROR')||u.includes('FATAL'))return active.includes('ERROR');
+      if(u.includes('WARN'))return active.includes('WARN');
+      return active.includes('INFO');
+    });
+    $('#lbody').textContent=rows.join('\n');
+  };
+  document.querySelectorAll('[data-s]').forEach(p=>p.onclick=()=>{p.classList.toggle('on');paint();});
+  $('#lq').oninput=paint; $('#jumpErr').onclick=()=>{const i=all.findIndex(l=>/ERROR|FATAL/.test(l));if(i>=0){$('#lbody').textContent=all.slice(i).join('\n');}};
+  paint();
+}
+function renderConfig(w){
+  $('#viewerBody').innerHTML=`<span class="pill on" id="raw">Raw</span><span class="pill" id="tree">Tree</span><div id="cbody"></div>`;
+  const rawEl=()=>{const p=document.createElement('pre');p.textContent=w.text||'';$('#cbody').replaceChildren(p);};
+  const treeEl=()=>{try{const o=JSON.parse(w.text);$('#cbody').innerHTML=`<pre>${esc(JSON.stringify(o,null,2))}</pre>`;}catch(e){rawEl();}};
+  rawEl(); $('#raw').onclick=rawEl; $('#tree').onclick=treeEl;
+}
+function renderTable(w){
+  let rows=w.rows.slice(), sortCol=-1, asc=true;
+  const paint=()=>{
+    const head=`<tr>${(w.headers||[]).map((h,i)=>`<th data-i="${i}">${esc(h)}</th>`).join('')}</tr>`;
+    const body=rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+    $('#viewerBody').innerHTML=`<div style="margin-bottom:6px"><input id="tq" placeholder="filter…"/> <span style="color:var(--muted)">${rows.length} rows</span></div><table id="tt">${head}${body}</table>`;
+    $('#tq').oninput=e=>{const q=e.target.value.toLowerCase();rows=w.rows.filter(r=>r.join(' ').toLowerCase().includes(q));paint();};
+    document.querySelectorAll('#tt th').forEach(th=>th.onclick=()=>{const i=+th.dataset.i;
+      if(sortCol===i)asc=!asc;else{sortCol=i;asc=true;}
+      rows.sort((a,b)=>asc?String(a[i]).localeCompare(String(b[i]),undefined,{numeric:true}):String(b[i]).localeCompare(String(a[i]),undefined,{numeric:true}));paint();});
+  }; paint();
+}
+function renderArchive(v){
+  const w=v.viewer||{}; const list=(w.entries||[]).slice(0,500).map(e=>`<div class="code-line"><span class="ln"></span><a href="#" data-entry="${esc(e.name)}">${esc(e.name)}</a> <span style="color:var(--muted)">${bytes(e.size)}</span></div>`).join('');
+  $('#viewerBody').innerHTML=`<p style="color:var(--muted)">${(w.entries||[]).length} entries (not extracted)</p><pre>${list}</pre><pre id="aprev"></pre>`;
+  document.querySelectorAll('[data-entry]').forEach(a=>a.onclick=async ev=>{ev.preventDefault();
+    const r=await api(`/api/attachments/${v.id}/view?entry=${encodeURIComponent(a.dataset.entry)}`);
+    $('#aprev').textContent=(r.viewer||{}).preview?.text||'(binary or unavailable)';});
+}
+function renderSqlite(w){
+  $('#viewerBody').innerHTML=`<p style="color:var(--muted)">${(w.tables||[]).length} tables · read-only</p>
+    <table><tr><th>table</th><th>rows</th></tr>${(w.tables||[]).map(t=>`<tr><td>${esc(t.name)}</td><td>${t.rows}</td></tr>`).join('')}</table>
+    <h4>Schema</h4><pre>${esc(w.schema||'')}</pre>
+    ${w.preview&&w.preview.columns?`<h4>Preview: ${esc(w.preview.table)}</h4><table><tr>${w.preview.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>${w.preview.rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`:''}`;
+}
+function enableZoom(){const img=$('#zimg');if(!img)return;let sc=1;img.onwheel=e=>{e.preventDefault();sc=Math.max(.2,Math.min(8,sc+(e.deltaY<0?.2:-.2)));img.style.transform=`scale(${sc})`;};}
+
+// chat
+$('#send').onclick=async()=>{
+  const p=$('#prompt').value.trim(); if(!p)return; $('#prompt').value='';
+  const tl=$('#timeline'); const u=document.createElement('div');u.className='msg user';u.textContent='You: '+p;tl.appendChild(u);
+  try{const r=await api('/api/chat','POST',{prompt:p});const el=document.createElement('div');el.className='msg assistant';el.textContent='HARVIS: '+(r.reply||'(no reply)');tl.appendChild(el);}
+  catch(e){flash('Error: '+e);}
+  tl.scrollTop=tl.scrollHeight;
+};
+$('#prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#send').click();}});
+
+// virtual desktop
+$('#tabChat').onclick=()=>switchTab('chat');
+$('#tabVD').onclick=()=>switchTab('vd');
+function switchTab(t){selectedTab=t;$('#tabChat').classList.toggle('on',t==='chat');$('#tabVD').classList.toggle('on',t==='vd');
+  $('#view-left').style.display=t==='chat'?'flex':'none';$('#vd').classList.toggle('on',t==='vd');
+  // The file viewer shares the right column with the isolated desktop, so it closes on the switch.
+  if(t==='vd')$('#viewer').classList.remove('on');
+  if(t==='vd'){refreshVd();startStream();}}
+async function refreshVd(){
+  const s=await api('/api/vdesk/status');
+  $('#vdChip').textContent=s.mode||'read_only';
+  $('#modeRead').classList.toggle('on',s.mode==='read_only');
+  $('#modeTake').classList.toggle('primary',s.mode==='interactive');
+  $('#vdInfo').textContent=`${s.backend} · ${s.width}x${s.height} · ${s.viewers} viewers · ${s.running?'running':'stopped'}${s.error?' · '+s.error:''}`;
+}
+$('#vdStart').onclick=async()=>{await api('/api/vdesk/mode','POST',{mode:'read_only'});await fetch('/api/vdesk/status');alert('Virtual desktop starts on first frame. Open a URL or wait.');startStream();};
+$('#vdStop').onclick=async()=>{await fetch('/api/vdesk/status');refreshVd();};
+$('#modeRead').onclick=async()=>{await api('/api/vdesk/mode','POST',{mode:'read_only'});refreshVd();};
+$('#modeTake').onclick=async()=>{await api('/api/vdesk/mode','POST',{mode:'interactive'});refreshVd();};
+$('#vdOpen').onclick=async()=>{const url=$('#vdUrl').value.trim();if(!url)return;await fetch('/api/vdesk/status');/*start automatically*/
+  await api('/api/vdesk/mode','POST',{mode:'interactive'}); await api('/api/vdesk/input','POST',{events:[{t:'key',k:'Control+L'}]});
+  await api('/api/vdesk/mode','POST',{mode:'read_only'}); alert('Open URL requires interactive mode; use Take Control then type the URL.');refreshVd();};
+$('#vdShot').onclick=()=>{window.open($('#vdImg').src,'_blank');};
+$('#vdType').onclick=async()=>{const t=$('#vdText').value; if(!t)return;
+  const r=await api('/api/vdesk/input','POST',{events:[{t:'txt',s:t}]}); if(r.error)alert(r.error);};
+$('#vdEnter').onclick=async()=>{const r=await api('/api/vdesk/input','POST',{events:[{t:'key',k:'Enter'}]});if(r.error)alert(r.error);};
+function startStream(){
+  const img=$('#vdImg'); img.src='/api/vdesk/stream?q=55&fps=8&t='+Date.now();
+  img.onclick=async e=>{
+    const s=await api('/api/vdesk/status'); if(s.mode!=='interactive'){flash('Watch Only: press Take Control to click');return;}
+    const r=img.getBoundingClientRect();
+    const fx=(e.clientX-r.left)/r.width, fy=(e.clientY-r.top)/r.height;
+    await api('/api/vdesk/input','POST',{events:[{t:'abs',fx,fy},{t:'btn',b:'left',d:1},{t:'btn',b:'left',d:0}]});
+  };
+}
+load(); setInterval(load,6000); refreshVd();
+</script>
+</body>
+</html>

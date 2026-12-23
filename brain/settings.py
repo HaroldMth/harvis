@@ -5,12 +5,12 @@ A value of 0 means "no limit" for budgets and caps.
 """
 
 # --- Budgets (hard stops; the agent can see them and decide for itself) ---
-MAX_STEPS = 100
+MAX_STEPS = 0
 MAX_DURATION_SEC = 1800
 
 # --- Context sizing (chars, not tokens) ---
-OBS_CHARS = 6000          # per tool result shown to the agent (head + tail kept)
-CONTEXT_CHARS = 24000  # rolling history window; older steps stay in trace.jsonl
+OBS_CHARS = 20000          # per tool result shown to the agent (head + tail kept)
+CONTEXT_CHARS = 400000  # rolling history window; older steps stay in trace.jsonl
 
 # --- Repetition: facts get reported to the agent, only a very high count aborts ---
 REPEAT_WINDOW = 20    # how many recent actions to compare
@@ -18,11 +18,11 @@ REPEAT_NOTICE = 3     # tell the agent "you've run this exact action N times"
 REPEAT_ABORT = 8       # hard stop (0 = never)
 
 # --- Earlier-chat context: hard cap so the prompt (and response time) stops growing every turn ---
-PREFIX_CHARS = 8000
+PREFIX_CHARS = 24000
 
 # --- Old tool outputs: only the newest few are kept in full; older ones shrink to a stub ---
 KEEP_RECENT_OBS = 2
-OLD_OBS_CHARS = 400
+OLD_OBS_CHARS = 4000
 
 # --- Text-only replies while work is unfinished: how many times in a row to push the agent on ---
 MAX_NUDGES = 2       # 0 = never; a plain-text reply then always ends the task

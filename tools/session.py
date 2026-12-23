@@ -68,15 +68,29 @@ def graphical_env() -> dict:
     runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{_uid()}"
     env["XDG_RUNTIME_DIR"] = runtime
 
-    for key, value in _systemd_user_env().items():
+    # Live user-manager environment overrides stale display vars inherited by long-lived units.
+    sys_env = _systemd_user_env()
+    for key, value in sys_env.items():
         if key in _GRAPHICAL_KEYS and value:
-            env.setdefault(key, value)
+            if key in ("WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"):
+                env[key] = value
+            else:
+                env.setdefault(key, value)
 
-    wayland_sock = os.path.join(runtime, "wayland-0")
-    if os.path.exists(wayland_sock):
-        env.setdefault("WAYLAND_DISPLAY", "wayland-0")
-        env.setdefault("XDG_SESSION_TYPE", "wayland")
-        env.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+    # If WAYLAND_DISPLAY is missing or points to a non-existent socket, scan runtime dir.
+    cur_wayland = env.get("WAYLAND_DISPLAY")
+    if not cur_wayland or not os.path.exists(os.path.join(runtime, cur_wayland)):
+        try:
+            socks = sorted(
+                f for f in os.listdir(runtime)
+                if f.startswith("wayland-") and not f.endswith(".lock")
+            )
+        except OSError:
+            socks = []
+        if socks:
+            env["WAYLAND_DISPLAY"] = socks[-1]
+            env.setdefault("XDG_SESSION_TYPE", "wayland")
+            env.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
 
     if os.path.exists("/tmp/.X11-unix/X0"):
         env.setdefault("DISPLAY", ":0")

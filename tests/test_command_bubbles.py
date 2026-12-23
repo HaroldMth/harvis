@@ -267,3 +267,19 @@ def test_sealed_task_bubble_is_valid_html_for_hostile_commands_and_many_of_them(
     for outcome in ("done", "stopped", "failed"):
         out = st.render_final(outcome)
         assert not problems(out) and "+35 earlier commands" in out and "<blockquote expandable>" in out
+
+
+def test_command_bubbles_cleanup_uses_context_bot_when_chat_has_no_bot_attr(env, monkeypatch):
+    tg = W.FakeTG()
+    it = iter([call("shell_exec", cmd="echo clean"), call("finish", success=True, summary="Done clean.")])
+    monkeypatch.setattr(W.router, "complete", lambda h, **k: next(it))
+    monkeypatch.setattr(tio, "get_io", lambda cid: tio.ChatIO(gap=0.0, margin=0.0))
+
+    u = W.make_update(tg)
+    # Real telegram.Chat objects do NOT expose `.bot`; bot comes from `context.bot`.
+    u.effective_chat = types.SimpleNamespace(id=1)
+    ctx = types.SimpleNamespace(bot=FakeBot(tg))
+    asyncio.run(bot.process_chat_query(u, ctx, "clean up"))
+
+    deletes = [e for e in tg.events if e["kind"] in ("delete_many", "delete_one")]
+    assert deletes, "command bubble was left behind when effective_chat lacked .bot"

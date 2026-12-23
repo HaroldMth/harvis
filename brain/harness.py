@@ -312,6 +312,27 @@ def _default_engine(history, *, system_prompt, mode, stream_callback, extra_tool
                     stream_callback=stream_callback, extra_tools=extra_tools)
 
 
+def _is_too_long_error(err) -> bool:
+    """True when a provider rejected the request purely because the prompt was too big."""
+    t = str(err).lower()
+    needles = ("context length", "context_length", "too long", "too many tokens", "maximum context",
+               "prompt is too long", "input is too long", "tokens exceeds", "reduce the length",
+               "max_tokens", "413", "request too large", "string too long")
+    return any(n in t for n in needles)
+
+
+def _shrink_history(history: list) -> list:
+    """Drop the oldest ~30% of the history so a smaller-window fallback can accept it."""
+    if len(history) <= 2:
+        return history
+    cut = max(1, int(len(history) * 0.3))
+    trimmed = history[cut:]
+    while trimmed and trimmed[0].get("role") == "tool":
+        trimmed = trimmed[1:]
+    return trimmed or history
+
+
+
 class HarnessRunner:
     def __init__(self, task_id: str = None, session_id: str = None, user_id: str = None,
                  mode: str = "normal", engine=None, system_prompt: str = None,
@@ -332,6 +353,29 @@ class HarnessRunner:
         self.model_switches = []
         self.last_model = None
         self.last_account = None
+        self._steer_lock = threading.Lock()
+        self._steer_queue = []
+
+    def steer(self, prompt) -> None:
+        """Inject a mid-task user message to be read on the very next harness turn."""
+        if isinstance(prompt, list):
+            if not prompt:
+                return
+        else:
+            prompt = str(prompt or "").strip()
+            if not prompt:
+                return
+        with self._steer_lock:
+            self._steer_queue.append(prompt)
+
+    def pop_steers(self) -> list:
+        """Atomically drain any pending mid-task steering messages."""
+        with self._steer_lock:
+            if not self._steer_queue:
+                return []
+            items = list(self._steer_queue)
+            self._steer_queue.clear()
+            return items
 
     def _result(self, status, success, step, **extra):
         out = {
@@ -401,6 +445,32 @@ class HarnessRunner:
         last_snap_step = -999
         finish_checked = False
         nudges = 0
+
+        async def apply_steers(step_num: int) -> bool:
+            nonlocal nudges
+            steers = self.pop_steers()
+            if not steers:
+                return False
+            nudges = 0
+            for item in steers:
+                if isinstance(item, list):
+                    parts = list(item) + [{
+                        "type": "text",
+                        "text": "\n[harness: User sent this follow-up mid-task — address or incorporate it immediately.]",
+                    }]
+                    history.append({"role": "user", "content": parts})
+                    summary = " ".join(
+                        p.get("text", "") for p in item if isinstance(p, dict) and p.get("type") == "text"
+                    )[:200] or "[image]"
+                else:
+                    history.append({
+                        "role": "user",
+                        "content": f"[User message sent mid-task — respond or adapt immediately]:\n{item}",
+                    })
+                    summary = item
+                self.task_mgr.append_trace({"step": step_num, "type": "steer", "content": summary})
+                await emit({"type": "steered", "step": step_num, "text": summary, "plan": self.task_mgr.read_plan()})
+            return True
         try:
             from db.store import get_session_info
             sinfo = get_session_info(self.session_id)
@@ -456,7 +526,16 @@ class HarnessRunner:
                                     message=f"Reached step limit of {max_steps}.",
                                     notes=self.task_mgr.read_notes())
 
-            _mask_old_observations(history, goal_idx, settings.KEEP_RECENT_OBS, settings.OLD_OBS_CHARS)
+            await apply_steers(step)
+
+            # Context compaction — ONLY when the window is actually full.
+            # Masking older tool outputs on every single step rewrote the head of the prompt
+            # each turn, which makes the whole prefix look brand-new to the provider and kills
+            # prompt caching. So history stays untouched while it fits, and we compact in one
+            # big chunk when CONTEXT_CHARS is exceeded (stubs are final: _MASK_MARK prevents
+            # re-processing, so the prefix then stays byte-stable for the rest of the task).
+            if settings.CONTEXT_CHARS and _history_chars(history[goal_idx:]) > settings.CONTEXT_CHARS:
+                _mask_old_observations(history, goal_idx, settings.KEEP_RECENT_OBS, settings.OLD_OBS_CHARS)
             # Roll the window: drop oldest (assistant call, tool result) pairs, keep the goal.
             while (settings.CONTEXT_CHARS and _history_chars(history[goal_idx:]) > settings.CONTEXT_CHARS
                    and len(history) > goal_idx + 3):
@@ -478,6 +557,28 @@ class HarnessRunner:
                         return self._result("cancelled", False, step, message="Task cancelled by user.")
                     logger.warning(f"Engine call failed in harness loop (attempt {attempt}/{attempts}): {err}")
                     response = None
+                    # Failover safety: a smaller-window fallback may reject the prompt for length.
+                    # Shrink the history in chunks and retry instead of killing the whole task.
+                    if _is_too_long_error(err):
+                        for shrink_try in range(3):
+                            history = _shrink_history(history)
+                            logger.warning(
+                                f"[{self.task_id}] prompt rejected as too long; trimmed to "
+                                f"{_history_chars(history)} chars (shrink {shrink_try + 1}/3) and retrying")
+                            try:
+                                response = await asyncio.to_thread(
+                                    _call_engine, self.engine, history, system_prompt=turn_prompt,
+                                    mode=self.mode, stream_callback=stream_callback,
+                                    extra_tools=[FINISH_TOOL, UPDATE_TASK_TOOL],
+                                )
+                            except Exception as err2:
+                                response = None
+                                if cancel_event and cancel_event.is_set():
+                                    return self._result("cancelled", False, step, message="Task cancelled by user.")
+                                if _is_too_long_error(err2) and shrink_try < 2:
+                                    continue
+                                logger.warning(f"Retry after trim failed: {err2}")
+                            break
                 if response or attempt == attempts:
                     break
                 await asyncio.sleep(min(30, settings.ENGINE_RETRY_BACKOFF * attempt))
@@ -529,6 +630,11 @@ class HarnessRunner:
             # is asking the user something, and never past the step budget. Otherwise the text is the answer.
             if response.get("type") != "tool_call":
                 text = (response.get("content") or "").strip()
+                pre_len = len(history)
+                if await apply_steers(step):
+                    if text:
+                        history.insert(pre_len, {"role": "assistant", "content": text})
+                    continue
                 plan = self.task_mgr.read_plan()
                 open_items = len(re.findall(r"^\s*[-*+]\s+\[ \]", plan or "", re.M))
                 promising = any(p in text.lower() for p in _PROMISE_PHRASES)
@@ -581,8 +687,8 @@ class HarnessRunner:
                 loop = asyncio.get_running_loop()
 
                 def hooks_for(i, name):
-                    """Live output + cancellation for a command; other tools get nothing."""
-                    if name != "shell_exec":
+                    """Live output + cancellation for commands; cancellation for interactive prompts."""
+                    if name not in ("shell_exec", "ask_telegram"):
                         return None
                     last = [0.0]
                     command_cancel = command_cancel_events.get(f"{step}.{i}")
@@ -591,6 +697,9 @@ class HarnessRunner:
                         def is_set(self):
                             return bool((cancel_event and cancel_event.is_set()) or
                                         (command_cancel and command_cancel.is_set()))
+
+                    if name == "ask_telegram":
+                        return {"cancel_event": _CancelToken()}
 
                     def on_output(text):                       # called from the tool's worker thread
                         now = time.monotonic()
@@ -732,6 +841,16 @@ class HarnessRunner:
                     history.append({"role": "assistant", "content": json.dumps(
                         {"type": "tool_call", "tool_name": "finish", "tool_args": tool_args})})
                     history.append({"role": "tool", "content": msg})
+                    continue
+
+                pre_len = len(history)
+                if await apply_steers(step):
+                    history.insert(pre_len, {
+                        "role": "tool",
+                        "content": "[harness: finish deferred — user sent a new mid-task message below; address it now.]",
+                    })
+                    history.insert(pre_len, {"role": "assistant", "content": json.dumps(
+                        {"type": "tool_call", "tool_name": "finish", "tool_args": tool_args})})
                     continue
 
                 self.task_mgr.append_trace({"step": step, "type": "finish", "success": declared, "summary": summary})

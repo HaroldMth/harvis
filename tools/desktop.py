@@ -1,6 +1,7 @@
 import subprocess
 import shutil
 import os
+from pathlib import Path
 import re
 import glob
 import urllib.parse
@@ -23,6 +24,7 @@ def _run_cmd(cmd, timeout=5, input_text=None):
         text=True,
         timeout=timeout,
         input=input_text,
+        env=graphical_env(),
     )
 
 
@@ -175,6 +177,66 @@ def _duckduckgo_html_results(page: str, limit: int) -> list[tuple[str, str, str]
     return results
 
 
+def _read_secret(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    try:
+        for raw in (Path.home() / ".tokens").read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if line.startswith(name + "="):
+                v = line.split("=", 1)[1].strip().strip("'\"")
+                if v:
+                    return v
+    except OSError:
+        pass
+    return ""
+
+
+def _api_search_results(query: str, max_results: int):
+    """Tavily / Exa when a key is configured. Avoids Google/DuckDuckGo CAPTCHAs."""
+    import requests
+    tavily = _read_secret("TAVILY_API_KEY")
+    if tavily:
+        try:
+            r = requests.post(
+                "https://api.tavily.com/search",
+                json={"api_key": tavily, "query": query, "max_results": max_results, "include_answer": True},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                out = []
+                for item in data.get("results") or []:
+                    out.append({"title": item.get("title", ""), "url": item.get("url", ""), "content": item.get("content", "")})
+                if out:
+                    if data.get("answer"):
+                        out.insert(0, {"title": "Tavily answer", "url": out[0]["url"], "content": data.get("answer", "")})
+                    return out
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Tavily search failed: %s", exc)
+    exa = _read_secret("EXA_API_KEY")
+    if exa:
+        try:
+            r = requests.post(
+                "https://api.exa.ai/search",
+                headers={"x-api-key": exa, "Content-Type": "application/json"},
+                json={"query": query, "numResults": max_results, "contents": {"text": {"maxCharacters": 800}}},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                out = []
+                for item in (r.json().get("results") or []):
+                    out.append({"title": item.get("title", ""), "url": item.get("url", ""), "content": item.get("text", "")[:400]})
+                if out:
+                    return out
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Exa search failed: %s", exc)
+    return None
+
+
 def web_search(
     query: str,
     open_in_browser: bool = False,
@@ -199,7 +261,16 @@ def web_search(
     except (TypeError, ValueError):
         return {"success": False, "error": "max_results must be a whole number between 1 and 10."}
     errors = []
-    # A local SearXNG instance combines multiple search providers and works even
+    # 1. Tavily / Exa when a key exists: no CAPTCHA, clean text.
+    try:
+        api_results = _api_search_results(query, max_results)
+        if api_results:
+            output = _format_search_results(api_results, max_results)
+            if output:
+                return {"success": True, "output": _with_source_page(api_results, output, fetch_content)}
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"API search: {e}")
+    # 2. A local SearXNG instance combines multiple search providers and works even
     # when DuckDuckGo's public endpoints are blocked or rate-limited.
     try:
         results = _searxng_results(query)
@@ -443,16 +514,20 @@ def screenshot(path: str = None, copy_to_clipboard: bool = False):
         path = os.path.abspath(os.path.expanduser(path))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 
-    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
-    wayland = session == "wayland" or os.environ.get("WAYLAND_DISPLAY")
+    env = graphical_env()
+    session = env.get("XDG_SESSION_TYPE", "").lower()
+    wayland = session == "wayland" or env.get("WAYLAND_DISPLAY")
+    is_kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
 
     candidates = []
+    if is_kde and shutil.which("spectacle"):
+        candidates.append(["spectacle", "-b", "-n", "-o", path])
     if wayland:
         if shutil.which("grim"):
             candidates.append(["grim", path])
         if shutil.which("grimblast"):
             candidates.append(["grimblast", "save", path])
-    if shutil.which("spectacle"):
+    if not is_kde and shutil.which("spectacle"):
         candidates.append(["spectacle", "-b", "-n", "-o", path])
     if shutil.which("scrot"):
         candidates.append(["scrot", path])
