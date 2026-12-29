@@ -370,3 +370,27 @@ def test_tts_status_and_synthesis(server, tmp_path, monkeypatch):
     st, err_body = request(base, "POST", "/companion/tts", {"text": "__NO_KEY__"}, token=token)
     assert st == 503
     assert "ELEVENLABS_API_KEY" in err_body["error"]
+
+
+def test_click_to_pair_link_allows_reopen_and_renders_clean_redirect(server, monkeypatch):
+    import urllib.request
+
+    base, state_file, _, _ = server
+    state = mc.load_state(state_file)
+    link_token = mc.create_pair_link(
+        state,
+        desktop_url="http://10.254.60.36:18801",
+        companion_url="http://10.254.60.36:18792",
+    )
+    mc.save_state(state, state_file)
+    monkeypatch.setattr(mc, "_local_opencode_pair_code", lambda: ("OC9999", ""))
+
+    # Simulate a Telegram/browser link preview GET followed by the user's real GET.
+    for _ in range(2):
+        with urllib.request.urlopen(f"{base}/pair/{link_token}", timeout=5) as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+        assert "harvis://pair?" in html
+        assert "OC9999" in html
+        assert "S.browser_fallback_url" not in html
+        assert "Pairing link problem" not in html

@@ -29,11 +29,13 @@ from dataclasses import dataclass
 
 logger = logging.getLogger("harvis.geometry")
 
-os.environ.setdefault("YDOTOOL_SOCKET", f"/run/user/{os.getuid()}/.ydotool_socket")
+os.environ.setdefault(
+    "YDOTOOL_SOCKET", f"/run/user/{os.getuid()}/.ydotool_socket")
 
 SETTLE_S = 0.06        # time for the compositor to apply an input event
 MAX_ITER = 30          # max correction steps per move
-TOLERANCE_PX = 1       # accepted final error (logical px) if exact is unreachable
+# accepted final error (logical px) if exact is unreachable
+TOLERANCE_PX = 1
 
 _POS_RE = re.compile(r"x:\s*(-?\d+)\s+y:\s*(-?\d+)")
 
@@ -50,7 +52,8 @@ def run(cmd, timeout=10):
     """Run an argv list (no shell). Returns (returncode, stdout+stderr stripped)."""
     from tools.session import graphical_env
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=graphical_env())
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout, env=graphical_env())
     except subprocess.TimeoutExpired:
         return 124, f"[timeout after {timeout}s: {' '.join(map(str, cmd))}]"
     except Exception as e:  # noqa: BLE001
@@ -112,7 +115,8 @@ class Screen:
         lines = [f"Screen (logical px): x {self.left:g}..{self.right - 1:g}, y {self.top:g}..{self.bottom - 1:g} "
                  f"= {self.width:g}x{self.height:g}  [source: {self.source}]"]
         for o in self.outputs:
-            lines.append(f"  - {o.name}: at ({o.x:g},{o.y:g}) size {o.w:g}x{o.h:g} scale {o.scale:g}")
+            lines.append(
+                f"  - {o.name}: at ({o.x:g},{o.y:g}) size {o.w:g}x{o.h:g} scale {o.scale:g}")
         return "\n".join(lines)
 
 
@@ -200,10 +204,13 @@ def _cross_check(raw: Screen) -> Screen:
         return dataclasses.replace(raw, source=raw.source + " + cursor-extent verified")
     if len(raw.outputs) == 1:
         o = raw.outputs[0]
-        out = Output(o.name, float(x0), float(y0), float(x1 + 1 - x0), float(y1 + 1 - y0), o.scale)
-        logger.warning("kscreen geometry disagreed with cursor extents; using measured extents")
+        out = Output(o.name, float(x0), float(y0), float(
+            x1 + 1 - x0), float(y1 + 1 - y0), o.scale)
+        logger.warning(
+            "kscreen geometry disagreed with cursor extents; using measured extents")
         return _screen_from_outputs([out], "cursor-extent (kscreen-doctor mismatch)")
-    logger.warning("kscreen geometry disagrees with cursor extents on a multi-monitor layout; keeping kscreen")
+    logger.warning(
+        "kscreen geometry disagrees with cursor extents on a multi-monitor layout; keeping kscreen")
     return dataclasses.replace(raw, source=raw.source + " (UNVERIFIED: extent mismatch)")
 
 
@@ -218,12 +225,15 @@ def get_screen() -> Screen:
             return _FALLBACK["s"]
         ext = probe_extent()
         if ext is None:
-            raise GeometryError("Cannot determine screen geometry. Need kscreen-doctor or kdotool (+ ydotoold).")
+            raise GeometryError(
+                "Cannot determine screen geometry. Need kscreen-doctor or kdotool (+ ydotoold).")
         (x0, y0), (x1, y1) = ext
         x0 = 0 if abs(x0) <= 1 else x0  # kdotool reads edge as 0 or 1
         y0 = 0 if abs(y0) <= 1 else y0
-        out = Output("probed", float(x0), float(y0), float(x1 + 1 - x0), float(y1 + 1 - y0), 1.0)
-        _FALLBACK["s"] = _screen_from_outputs([out], "cursor-extent (no kscreen-doctor)")
+        out = Output("probed", float(x0), float(y0), float(
+            x1 + 1 - x0), float(y1 + 1 - y0), 1.0)
+        _FALLBACK["s"] = _screen_from_outputs(
+            [out], "cursor-extent (no kscreen-doctor)")
         return _FALLBACK["s"]
     fin = _VERIFIED.get(raw.key)
     if fin is None:
@@ -251,9 +261,11 @@ def _move_loop(screen: Screen, tx: int, ty: int, tol: int) -> dict:
     """
     pos = mouse_position()
     if pos is None:
-        raise GeometryError("Cannot read cursor position (kdotool getmouselocation failed).")
+        raise GeometryError(
+            "Cannot read cursor position (kdotool getmouselocation failed).")
     gx = gy = 1.0
-    best = {"pos": pos, "err": max(abs(tx - pos[0]), abs(ty - pos[1])), "iterations": 0}
+    best = {"pos": pos, "err": max(
+        abs(tx - pos[0]), abs(ty - pos[1])), "iterations": 0}
     stall = 0
     for i in range(1, MAX_ITER + 1):
         ex, ey = tx - pos[0], ty - pos[1]
@@ -271,7 +283,8 @@ def _move_loop(screen: Screen, tx: int, ty: int, tol: int) -> dict:
         time.sleep(SETTLE_S)
         new = mouse_position()
         if new is None:
-            raise GeometryError("Lost cursor feedback (kdotool getmouselocation failed).")
+            raise GeometryError(
+                "Lost cursor feedback (kdotool getmouselocation failed).")
         mx, my = new[0] - pos[0], new[1] - pos[1]
         if abs(cx) >= 4 and mx * cx > 0:
             gx = _clamp(mx / cx, 0.05, 8.0)
@@ -332,7 +345,8 @@ def click(x: float, y: float, button: str = "left", clicks: int = 1, interval: f
     if pos is None or max(abs(pos[0] - tx), abs(pos[1] - ty)) > TOLERANCE_PX:
         res = move_to(tx, ty)
         if not res["ok"]:
-            raise GeometryError(f"Cursor drifted before click and could not be re-placed on ({tx},{ty}). No click sent.")
+            raise GeometryError(
+                f"Cursor drifted before click and could not be re-placed on ({tx},{ty}). No click sent.")
     code = _BUTTONS[button] | 0xC0
     for n in range(clicks):
         rc, out = ydo(["click", hex(code)])

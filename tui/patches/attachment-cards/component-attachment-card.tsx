@@ -10,6 +10,7 @@ import { DialogButtons, DialogHeader, DialogLayout, useDialog } from "../ui/dial
 import { useToast } from "../ui/toast"
 import {
   fetchAttachmentView,
+  resolveAttachmentId,
   runAttachmentAction,
   workspaceAttachmentUrl,
   type AttachmentRecord,
@@ -148,7 +149,8 @@ function DialogAttachmentViewer(props: {
     if (!entry) setLoading(true)
     setError(undefined)
     try {
-      const next = await fetchAttachmentView(props.attachment.id, entry)
+      const attId = await resolveAttachmentId(props.attachment)
+      const next = await fetchAttachmentView(attId, entry)
       setPayload(next)
       if (entry && next.viewer?.preview && typeof next.viewer.preview === "object") {
         const p = next.viewer.preview as { entry?: string; text?: string }
@@ -166,9 +168,11 @@ function DialogAttachmentViewer(props: {
   })
 
   const openWeb = () => {
-    void openUrl(workspaceAttachmentUrl(props.attachment.id)).catch((err) =>
-      toast.show({ message: err instanceof Error ? err.message : String(err), variant: "error" }),
-    )
+    void resolveAttachmentId(props.attachment)
+      .then((attId) => openUrl(workspaceAttachmentUrl(attId)))
+      .catch((err) =>
+        toast.show({ message: err instanceof Error ? err.message : String(err), variant: "error" }),
+      )
   }
 
   const kind = createMemo(() => payload()?.kind ?? props.attachment.kind ?? "fallback")
@@ -438,7 +442,9 @@ export function AttachmentCard(props: { attachment: AttachmentRecord }) {
 
   const openViewer = () => {
     if (WEB_NATIVE_KINDS.has(props.attachment.kind)) {
-      void openUrl(workspaceAttachmentUrl(props.attachment.id)).catch(() => {})
+      void resolveAttachmentId(props.attachment)
+        .then((attId) => openUrl(workspaceAttachmentUrl(attId)))
+        .catch(() => {})
     }
     dialog.replace(
       () => <DialogAttachmentViewer attachment={props.attachment} opts={runOpts()} onRunButton={openAction} />,
@@ -448,9 +454,11 @@ export function AttachmentCard(props: { attachment: AttachmentRecord }) {
   }
 
   const openWeb = () => {
-    void openUrl(workspaceAttachmentUrl(props.attachment.id)).catch((err) =>
-      toast.show({ message: err instanceof Error ? err.message : String(err), variant: "error" }),
-    )
+    void resolveAttachmentId(props.attachment)
+      .then((attId) => openUrl(workspaceAttachmentUrl(attId)))
+      .catch((err) =>
+        toast.show({ message: err instanceof Error ? err.message : String(err), variant: "error" }),
+      )
   }
 
   return (

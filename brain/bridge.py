@@ -39,6 +39,10 @@ DEFAULT_PORT = 18790
 
 DL_URL = "https://free.directionallylocal.com/v1/chat/completions"
 DL_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+OMNIROUTE_URL = os.environ.get("HARVIS_OMNIROUTE_URL", "http://127.0.0.1:20128/v1/chat/completions")
+LUNA_MODEL = "gpt-5.6-luna"
+LUNA_OR_MODEL = "openrouter-gpt-5.6-luna"
+LUNA_CANDIDATES = ("cx/gpt-5.6-luna", "openrouter/openai/gpt-5.6-luna")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_120B_MODEL = "openai/gpt-oss-120b"
 GROQ_QWEN_MODEL = "qwen/qwen3.8-27b"
@@ -53,6 +57,18 @@ TUI_SERVICE_PORT = 18791
 
 MODEL_CATALOG = [
     {
+        "id": LUNA_MODEL,
+        "name": "GPT-5.6 Luna (OmniRoute CX -> OpenRouter)",
+        "context": 872000,
+        "output": 128000,
+    },
+    {
+        "id": LUNA_OR_MODEL,
+        "name": "GPT-5.6 Luna (OpenRouter Direct)",
+        "context": 1050000,
+        "output": 128000,
+    },
+    {
         "id": DEFAULT_MODEL,
         "name": "DeepSeek V4.1 Flash (HARVIS DL Pool)",
         "context": 1000000,
@@ -60,7 +76,7 @@ MODEL_CATALOG = [
     },
     {
         "id": AUTO_MODEL,
-        "name": "HARVIS Auto Router (DL -> Groq -> Gemini)",
+        "name": "HARVIS Auto Router (Luna -> DL -> Groq -> Gemini)",
         "context": 128000,
         "output": 8192,
     },
@@ -651,8 +667,39 @@ def call_gemini(messages, tools, temperature=None, max_tokens=None, model=None) 
     raise UpstreamError(f"Gemini unavailable: {last_error}")
 
 
+def call_omniroute_luna(messages, tools, temperature=None, max_tokens=None, model=None) -> Iterator[dict]:
+    from config import OMNIROUTE_API_KEY
+
+    if not OMNIROUTE_API_KEY:
+        raise UpstreamError("OmniRoute API key is not configured")
+
+    if model in (LUNA_OR_MODEL, "openai/gpt-5.6-luna", "openrouter/openai/gpt-5.6-luna"):
+        candidates = ("openrouter/openai/gpt-5.6-luna", "cx/gpt-5.6-luna")
+    else:
+        candidates = LUNA_CANDIDATES
+
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {OMNIROUTE_API_KEY}"}
+    last_error: Exception | None = None
+    for upstream in candidates:
+        payload = _payload(upstream, messages, tools, temperature, max_tokens)
+        emitted = False
+        try:
+            for event in _iter_openai_stream(OMNIROUTE_URL, headers, payload):
+                emitted = True
+                yield event
+            return
+        except Exception as exc:  # noqa: BLE001 - fail over between CX and OpenRouter routes
+            if emitted:
+                raise
+            last_error = exc
+            logger.warning("OmniRoute %s failed: %s", upstream, exc)
+
+    raise UpstreamError(f"OmniRoute Luna unavailable: {last_error}")
+
+
 PROVIDER_CHAIN = [
     {"name": "dl_deepseek", "func": call_dl_deepseek},
+    {"name": "omniroute_luna", "func": call_omniroute_luna},
     {"name": "groq_120b", "func": call_groq_120b},
     {"name": "groq", "func": call_groq_qwen},
     {"name": "gemini", "func": call_gemini},
@@ -661,6 +708,22 @@ PROVIDER_CHAIN = [
 
 def chain_for(model: str) -> list:
     """Pick the provider order for a requested HARVIS model id."""
+    if model in (
+        LUNA_MODEL,
+        LUNA_OR_MODEL,
+        "cx/gpt-5.6-luna",
+        "openai/gpt-5.6-luna",
+        "openrouter/openai/gpt-5.6-luna",
+    ):
+        return [
+            {"name": "omniroute_luna", "func": call_omniroute_luna},
+            *[p for p in PROVIDER_CHAIN if p["name"] != "omniroute_luna"],
+        ]
+    if model == AUTO_MODEL:
+        return [
+            {"name": "omniroute_luna", "func": call_omniroute_luna},
+            *[p for p in PROVIDER_CHAIN if p["name"] != "omniroute_luna"],
+        ]
     if model in ("gpt-oss-120b", "groq_120b"):
         return [
             {"name": "groq_120b", "func": call_groq_120b},

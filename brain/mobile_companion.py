@@ -33,9 +33,10 @@ import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
+from html import escape as html_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 LOG = logging.getLogger("harvis.companion")
 
@@ -51,6 +52,7 @@ def _load_remote():
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18792
 CODE_TTL_SECONDS = 600
+LINK_TTL_SECONDS = 900          # click-to-pair links: 15 min, single use
 PAIR_WINDOW_SECONDS = 60
 PAIR_MAX_ATTEMPTS = 5
 MAX_BODY_BYTES = 1024 * 1024
@@ -110,10 +112,11 @@ def load_state(path: Path | None = None) -> dict:
         if isinstance(data, dict):
             data.setdefault("devices", {})
             data.setdefault("codes", {})
+            data.setdefault("links", {})
             return data
     except (OSError, ValueError):
         pass
-    return {"devices": {}, "codes": {}}
+    return {"devices": {}, "codes": {}, "links": {}}
 
 
 def save_state(state: dict, path: Path | None = None) -> None:
@@ -146,6 +149,32 @@ def create_pair_code(state: dict, ttl: int = CODE_TTL_SECONDS) -> str:
             break
     state.setdefault("codes", {})[code] = {"expires": time.time() + ttl, "created": time.time()}
     return code
+
+
+# ── Click-to-pair links ───────────────────────────────────────────────────────
+# A link token is what goes into a Telegram inline button. Tapping it opens
+# http://<desktop>:18792/pair/<token>, which mints a *fresh* pairing bundle and
+# bounces the phone into harvis://pair?... — so short code TTLs stop mattering.
+
+def prune_links(state: dict, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    links = state.get("links", {})
+    expired = [t for t, info in links.items() if float(info.get("expires", 0)) < now]
+    for t in expired:
+        links.pop(t, None)
+    return bool(expired)
+
+
+def create_pair_link(state: dict, *, desktop_url: str = "", companion_url: str = "", ttl: int = LINK_TTL_SECONDS) -> str:
+    prune_links(state)
+    token = secrets.token_urlsafe(18)
+    state.setdefault("links", {})[token] = {
+        "expires": time.time() + ttl,
+        "created": time.time(),
+        "desktop_url": desktop_url,
+        "companion_url": companion_url,
+    }
+    return token
 
 
 # ── Low-level system helpers ──────────────────────────────────────────────────
@@ -677,6 +706,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        m = re.match(r"^/pair/([A-Za-z0-9_-]{8,64})$", path)
+        if m:
+            self._handle_pair_link(m.group(1))
+            return
         if not self._require_auth():
             return
         acts = self.server.actions
@@ -758,6 +791,16 @@ class CompanionHandler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 50
             self._send_json(200, {"data": list_attachments(limit)})
+            return
+        if path == "/companion/attachments/resolve":
+            from brain.attachments import find_attachment
+            fp = (query.get("file_path") or [""])[0]
+            ttl = (query.get("title") or [""])[0]
+            rec = find_attachment(file_path=fp, title=ttl)
+            if rec is None:
+                self._send_json(404, {"error": "Attachment not found"})
+                return
+            self._send_json(200, {"attachment": rec})
             return
         m = re.match(r"^/companion/attachments/(att_[a-f0-9]{12})/view$", path)
         if m:
@@ -1159,6 +1202,186 @@ class CompanionHandler(BaseHTTPRequestHandler):
             state["codes"].pop(code, None)
             self.server.save(state)
         self._send_json(200, {"token": token, "device": device})
+
+    # ── click-to-pair link ────────────────────────────────────────────────
+    def _handle_pair_link(self, token: str) -> None:
+        """One-tap pairing URL (sent as a Telegram inline button).
+
+        Mints a fresh OpenCode pairing code + companion code (reusing recent
+        unredeemed codes for rapid double-opens/pre-fetches), then renders a
+        mobile-friendly bounce page with a `harvis://pair?...` deep link.
+        Links live for `LINK_TTL_SECONDS` (15 min) and up to 10 opens so
+        link previews or switching to Chrome never burns the link.
+        """
+        now = time.time()
+        with self.server.state_lock:
+            state = self.server.load()
+            prune_links(state, now)
+            info = state.get("links", {}).get(token)
+            if not info:
+                self.server.save(state)
+                self._send_pair_page(failed="This pairing link is invalid or expired.")
+                return
+            if float(info.get("expires", 0)) < now:
+                state.get("links", {}).pop(token, None)
+                self.server.save(state)
+                self._send_pair_page(failed="This pairing link has expired.")
+                return
+            opens = int(info.get("opens", 0))
+            if opens >= 10:
+                state.get("links", {}).pop(token, None)
+                self.server.save(state)
+                self._send_pair_page(failed="This pairing link reached its open limit. Request a fresh one.")
+                return
+            desktop_url = str(info.get("desktop_url") or "")
+            companion_url = str(info.get("companion_url") or "")
+            info["opens"] = opens + 1
+
+            # Reuse recently minted codes within 60s if still valid so Telegram
+            # link-preview pre-fetches or switching to Chrome keeps working.
+            comp_code = str(info.get("cached_comp_code") or "")
+            oc_code = str(info.get("cached_oc_code") or "")
+            cached_at = float(info.get("cached_at") or 0)
+            codes = state.get("codes", {})
+            if (
+                not comp_code
+                or not oc_code
+                or (now - cached_at) > 60
+                or comp_code not in codes
+                or float(codes[comp_code].get("expires", 0)) < now
+            ):
+                comp_code = create_pair_code(state)
+                info["cached_comp_code"] = comp_code
+                info["cached_at"] = now
+                oc_code = ""
+            self.server.save(state)
+
+        if not oc_code:
+            oc_code, oc_err = _local_opencode_pair_code()
+            if not oc_code:
+                self._send_pair_page(
+                    failed=f"Could not create an OpenCode pairing code on the desktop ({oc_err}).",
+                    desktop_url=desktop_url,
+                    companion_url=companion_url,
+                    companion_code=comp_code,
+                )
+                return
+            with self.server.state_lock:
+                state = self.server.load()
+                if token in state.get("links", {}):
+                    state["links"][token]["cached_oc_code"] = oc_code
+                    state["links"][token]["cached_at"] = time.time()
+                    self.server.save(state)
+
+        self._send_pair_page(
+            desktop_url=desktop_url,
+            companion_url=companion_url,
+            opencode_code=oc_code,
+            companion_code=comp_code,
+        )
+
+    def _send_pair_page(self, *, failed: str = "", desktop_url: str = "", companion_url: str = "",
+                        opencode_code: str = "", companion_code: str = "") -> None:
+        if failed:
+            html = _pair_page_error(failed, desktop_url, companion_url, companion_code)
+        else:
+            html = _pair_page_ok(desktop_url, companion_url, opencode_code, companion_code)
+        self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+
+
+def _local_opencode_pair_code() -> tuple[str, str]:
+    """Ask the local OpenCode service (127.0.0.1) for a fresh pairing code."""
+    svc = state_dir() / "tui" / "service.json"
+    port, password = 18791, ""
+    try:
+        data = json.loads(svc.read_text(encoding="utf-8"))
+        port = int(data.get("port") or port)
+        password = str(data.get("password") or "")
+    except (OSError, ValueError, TypeError):
+        pass
+    auth = base64.b64encode(f"opencode:{password}".encode()).decode()
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/pair",
+        data=b"",
+        method="POST",
+        headers={"Authorization": f"Basic {auth}", "accept": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=6) as resp:
+            obj = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception as exc:  # noqa: BLE001
+        return "", str(exc)
+    code = str(obj.get("code") or "")
+    return (code, "" if code else "pair response had no code")
+
+
+_PAIR_PAGE_CSS = """
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+ background:#0b0e14;color:#e6edf3;font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:24px}
+.card{max-width:420px;width:100%;background:#131822;border:1px solid #232b3a;border-radius:16px;padding:22px;text-align:center}
+h1{font-size:18px;margin:0 0 8px}
+p{color:#9aa7b8;font-size:13.5px;margin:0 0 16px}
+a.btn{display:block;padding:14px;border-radius:12px;background:#2f81f7;color:#fff;text-decoration:none;font-weight:700;margin-bottom:10px}
+a.btn.alt{background:#1f2634;color:#e6edf3;border:1px solid #2c3648}
+code{font-family:ui-monospace,monospace;font-size:12.5px;color:#7ee787;word-break:break-all}
+.row{margin:10px 0;font-size:12.5px;color:#9aa7b8}
+"""
+
+
+def _pair_page_ok(desktop_url: str, companion_url: str, opencode_code: str, companion_code: str) -> str:
+    q = {"url": desktop_url, "code": opencode_code}
+    if companion_url:
+        q["companion"] = companion_url
+        q["ccode"] = companion_code
+    query = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in q.items())
+    deep = f"harvis://pair?{query}"
+    intent = (
+        "intent://pair?" + query + "#Intent;scheme=harvis;package=com.example.harvis_mobile;end"
+    )
+    esc_deep = html_escape(deep, quote=True)
+    esc_intent = html_escape(intent, quote=True)
+    esc_oc = html_escape(opencode_code)
+    esc_comp = html_escape(companion_code)
+    esc_url = html_escape(desktop_url)
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HARVIS pairing</title><style>{_PAIR_PAGE_CSS}</style></head><body>
+<div class="card">
+<h1>Open HARVIS Mobile</h1>
+<p>Pairing credentials are ready. Tap the button below to open HARVIS and connect.</p>
+<a class="btn" href="{esc_deep}">Open HARVIS</a>
+<a class="btn alt" href="{esc_intent}">Open via Android Intent</a>
+<div class="row">OpenCode code: <code>{esc_oc}</code></div>
+<div class="row">Companion code: <code>{esc_comp}</code></div>
+<div class="row">Desktop: <code>{esc_url}</code></div>
+</div>
+<script>
+setTimeout(function(){{ window.location.assign({json.dumps(deep)}); }}, 180);
+</script>
+</body></html>"""
+
+
+def _pair_page_error(failed: str, desktop_url: str, companion_url: str, companion_code: str) -> str:
+    extra = ""
+    if desktop_url or companion_code:
+        extra = (
+            f'<div class="row">Desktop: <code>{html_escape(desktop_url)}</code></div>'
+            f'<div class="row">Companion URL: <code>{html_escape(companion_url)}</code></div>'
+            f'<div class="row">Companion code: <code>{html_escape(companion_code)}</code></div>'
+        )
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HARVIS pairing</title><style>{_PAIR_PAGE_CSS}</style></head><body>
+<div class="card">
+<h1>Pairing link problem</h1>
+<p>{html_escape(failed)}</p>
+{extra}
+<p style="margin-top:16px">Ask HARVIS on Telegram for a fresh pairing link.</p>
+</div></body></html>"""
 
 
 def make_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, state_file: Path | None = None, actions_obj: DesktopActions | None = None) -> CompanionServer:

@@ -227,6 +227,8 @@ def test_http_health_and_models(bridge_url):
     with urllib.request.urlopen(bridge_url + "/v1/models", timeout=5) as response:
         payload = json.loads(response.read())
     ids = [model["id"] for model in payload["data"]]
+    assert "gpt-5.6-luna" in ids
+    assert "openrouter-gpt-5.6-luna" in ids
     assert "deepseek-v4.1-flash-1017" in ids
     assert "harvis-auto" in ids
     assert "gpt-oss-120b" in ids
@@ -641,3 +643,25 @@ def test_messages_to_gemini_avoids_pseudo_tool_text_and_recovers_if_emitted(monk
     assert len(events) == 1
     assert events[0]["tool_call"]["function"]["name"] == "execute"
     assert events[0]["tool_call"]["function"]["arguments"] == '{"code": "return 1"}'
+
+
+def test_call_omniroute_luna_fails_over_from_cx_to_openrouter(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config, "OMNIROUTE_API_KEY", "test-omni-key")
+    seen_models = []
+
+    def fake_stream(url, headers, payload):
+        seen_models.append(payload["model"])
+        if payload["model"] == "cx/gpt-5.6-luna":
+            raise bridge.UpstreamError("rate limited")
+        yield {"content": "from openrouter"}
+
+    monkeypatch.setattr(bridge, "_iter_openai_stream", fake_stream)
+    events = list(bridge.call_omniroute_luna([{"role": "user", "content": "hi"}], [], model="gpt-5.6-luna"))
+    assert seen_models == ["cx/gpt-5.6-luna", "openrouter/openai/gpt-5.6-luna"]
+    assert events == [{"content": "from openrouter"}]
+
+    assert bridge.chain_for("gpt-5.6-luna")[0]["name"] == "omniroute_luna"
+    assert bridge.chain_for("openrouter-gpt-5.6-luna")[0]["name"] == "omniroute_luna"
+    assert bridge.chain_for("harvis-auto")[0]["name"] == "omniroute_luna"

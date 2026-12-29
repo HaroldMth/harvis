@@ -143,3 +143,87 @@ def test_register_attachment_sink_works_without_running_loop_at_startup(monkeypa
     assert len(sent) == 2
     assert sent[0][0] == "photo" and sent[0][1] == 99 and sent[0][3] is not None
     assert sent[1][0] == "doc" and sent[1][1] == 99 and sent[1][3] is None
+
+
+def test_telegram_batch_attachments_retry_flood_and_fallback_to_document(monkeypatch, tmp_path):
+    from telegram.error import BadRequest, RetryAfter
+    from telegram_bot import tg_io as tio
+
+    tio._IOS.clear()
+    calls = []
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake-image-data")
+
+    class FlakyBot:
+        def __init__(self):
+            self.photo_attempts = 0
+
+        async def send_photo(self, chat_id, fh, caption="", parse_mode=None, reply_markup=None, **kw):
+            self.photo_attempts += 1
+            if self.photo_attempts == 1:
+                raise RetryAfter(1)
+            raise BadRequest("PHOTO_INVALID_DIMENSIONS")
+
+        async def send_document(self, chat_id, fh, caption="", parse_mode=None, reply_markup=None, **kw):
+            calls.append(("document", chat_id, caption))
+            return object()
+
+    async def no_sleep(_):
+        return None
+
+    async def exercise():
+        io = tio.ChatIO(gap=0.0, retries=3, patient_retries=5, sleep=no_sleep)
+        res = await io.send_attachment(
+            FlakyBot(),
+            123,
+            str(img),
+            kind="image",
+            caption="📎 <b>Shot</b>",
+            patient=True,
+        )
+        assert res is not None
+
+    asyncio.run(exercise())
+    assert len(calls) == 1
+    assert calls[0][0] == "document" and calls[0][1] == 123
+
+
+def test_send_telegram_plugin_retries_429_and_falls_back_from_photo(monkeypatch, tmp_path):
+    from tools.plugins import telegram_notify as tn
+
+    monkeypatch.setattr(tn, "TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(tn, "TELEGRAM_ALLOWED_USERS", [77])
+    monkeypatch.setattr(tn, "save_message", lambda *a, **k: None)
+    monkeypatch.setattr(tn.time, "sleep", lambda _: None)
+    tn._CHAT_NEXT_TS.clear()
+
+    f1 = tmp_path / "a.png"
+    f1.write_bytes(b"\x89PNG\r\n\x1a\naaa")
+    f2 = tmp_path / "b.md"
+    f2.write_text("# B")
+
+    posted = []
+
+    class FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    def fake_post(url, data=None, files=None, json=None, timeout=None):
+        endpoint = url.rsplit("/", 1)[-1]
+        posted.append(endpoint)
+        if endpoint == "sendPhoto" and posted.count("sendPhoto") == 1:
+            return FakeResp(429, {"ok": False, "parameters": {"retry_after": 1}, "description": "Too Many Requests"})
+        if endpoint == "sendPhoto":
+            return FakeResp(400, {"ok": False, "description": "Bad Request: PHOTO_INVALID_DIMENSIONS"})
+        return FakeResp(200, {"ok": True, "result": {}})
+
+    monkeypatch.setattr(tn.requests, "post", fake_post)
+    res = tn.handler({"file_paths": [str(f1), str(f2)], "message": "Batch"})
+    assert res["success"] is True
+    assert "sendPhoto" in posted
+    assert posted.count("sendDocument") == 2
