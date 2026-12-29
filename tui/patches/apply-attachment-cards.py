@@ -29,7 +29,7 @@ IMPORT_ANCHOR = 'import { DialogExecute } from "./dialog-execute"'
 IMPORTS = (
     IMPORT_ANCHOR
     + '\nimport { AttachmentCard } from "../../component/attachment-card"'
-    + '\nimport { splitAttachment } from "../../util/attachment"'
+    + '\nimport { extractToolAttachments, splitAttachment } from "../../util/attachment"'
 )
 
 OLD_HEAD = """function GenericTool(props: ToolProps) {
@@ -47,7 +47,7 @@ OLD_HEAD = """function GenericTool(props: ToolProps) {
 NEW_HEAD = """function GenericTool(props: ToolProps) {
   const theme = useTheme()
   const parsed = createMemo(() => splitAttachment(stripAnsi(props.output?.trim() ?? "")))
-  const attachment = createMemo(() => parsed().attachment)
+  const attachments = createMemo(() => extractToolAttachments(props.part.state))
   const output = createMemo(() => parsed().text)
   const input = createMemo(() => Object.entries(props.input))
   const [expanded, setExpanded] = createSignal(false)
@@ -56,7 +56,7 @@ NEW_HEAD = """function GenericTool(props: ToolProps) {
 
   return (
     <>
-      <Show when={attachment()}>{(card) => <AttachmentCard attachment={card()} />}</Show>
+      <For each={attachments()}>{(card) => <AttachmentCard attachment={card} />}</For>
 """
 
 OLD_EXEC = """function Execute(props: ToolProps) {
@@ -78,7 +78,7 @@ NEW_EXEC = """function Execute(props: ToolProps) {
   // One block per change a script made, in order; a change past the size cap or to a binary file has no patch.
   const files = createMemo(() => parseScriptChanges(props.metadata.files))
   const parsed = createMemo(() => splitAttachment(stripAnsi(props.output?.trim() ?? "")))
-  const execAttachments = createMemo(() => parsed().attachments)
+  const execAttachments = createMemo(() => extractToolAttachments(props.part.state))
   const output = createMemo(() => parsed().text)"""
 
 OLD_EXEC_END = """      <Show when={files().length > 0}>
@@ -105,8 +105,7 @@ GV_IMPORTS = (
     GV_IMPORT_ANCHOR
     + '\nimport stripAnsi from "strip-ansi"'
     + '\nimport { AttachmentCard } from "../../component/attachment-card"'
-    + '\nimport { splitAttachment, type AttachmentRecord } from "../../util/attachment"'
-    + '\nimport { toolDisplayContent } from "../../util/tool-display"'
+    + '\nimport { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"'
 )
 
 GV_GROUP_ANCHOR = """            <Show when={expanded() && tools().length > 0}>{children("tool")}</Show>
@@ -135,13 +134,10 @@ function CollapsedAttachments(props: { tools: readonly ToolRef[] }) {
     const out: AttachmentRecord[] = []
     const seen = new Set<string>()
     for (const tool of props.tools) {
-      const text = toolDisplayContent(tool.part.state)
-        .flatMap((content) => (content.type === "text" ? [content.text] : [content.name ?? content.uri]))
-        .join("\\n")
-        .trim()
-      for (const att of splitAttachment(stripAnsi(text)).attachments) {
-        if (!seen.has(att.id)) {
-          seen.add(att.id)
+      for (const att of extractToolAttachments(tool.part.state)) {
+        const key = att.id || `${att.file_path ?? ""}|${att.title}`
+        if (!seen.has(key)) {
+          seen.add(key)
           out.push(att)
         }
       }
@@ -193,6 +189,29 @@ def main() -> int:
         text = text.replace(OLD_EXEC_END, NEW_EXEC_END, 1)
         changed = True
 
+    if "extractToolAttachments" not in text:
+        text = text.replace(
+            'import { splitAttachment } from "../../util/attachment"',
+            'import { extractToolAttachments, splitAttachment } from "../../util/attachment"',
+            1,
+        )
+        text = text.replace(
+            '  const attachment = createMemo(() => parsed().attachment)\n',
+            '  const attachments = createMemo(() => extractToolAttachments(props.part.state))\n',
+            1,
+        )
+        text = text.replace(
+            '      <Show when={attachment()}>{(card) => <AttachmentCard attachment={card()} />}</Show>',
+            '      <For each={attachments()}>{(card) => <AttachmentCard attachment={card} />}</For>',
+            1,
+        )
+        text = text.replace(
+            '  const execAttachments = createMemo(() => parsed().attachments)',
+            '  const execAttachments = createMemo(() => extractToolAttachments(props.part.state))',
+            1,
+        )
+        changed = True
+
     if changed:
         index.write_text(text, encoding="utf-8")
 
@@ -214,33 +233,26 @@ def main() -> int:
         gtext = gtext.replace(GV_GROUP_ANCHOR, GV_GROUP_NEW, 1)
         gtext = gtext.replace(GV_ACTIVITY_ANCHOR, GV_ACTIVITY_NEW, 1)
         gchanged = True
-    elif "splitAttachment(stripAnsi(output)).attachment" in gtext:
-        # Upgrade earlier single-attachment CollapsedAttachments to multi-attachment.
-        old_fn = """function CollapsedAttachments(props: { tools: readonly ToolRef[] }) {
-  const attachments = createMemo(() =>
-    props.tools.flatMap((tool): AttachmentRecord[] => {
-      const output = toolDisplayContent(tool.part.state)
-        .flatMap((content) => (content.type === "text" ? [content.text] : [content.name ?? content.uri]))
-        .join("\\n")
-        .trim()
-      const attachment = splitAttachment(stripAnsi(output)).attachment
-      return attachment ? [attachment] : []
-    }),
-  )
-  return <For each={attachments()}>{(attachment) => <AttachmentCard attachment={attachment} />}</For>
-}"""
-        new_fn = """function CollapsedAttachments(props: { tools: readonly ToolRef[] }) {
+    elif "extractToolAttachments" not in gtext:
+        # Upgrade earlier CollapsedAttachments to use extractToolAttachments (escaped Code Mode + metadata.toolCalls).
+        gtext = gtext.replace(
+            'import { splitAttachment, type AttachmentRecord } from "../../util/attachment"',
+            'import { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"',
+            1,
+        )
+        idx_fn = gtext.find("function CollapsedAttachments")
+        if idx_fn != -1:
+            idx_end = gtext.find("\n}", idx_fn)
+            if idx_end != -1:
+                new_block = """function CollapsedAttachments(props: { tools: readonly ToolRef[] }) {
   const attachments = createMemo(() => {
     const out: AttachmentRecord[] = []
     const seen = new Set<string>()
     for (const tool of props.tools) {
-      const text = toolDisplayContent(tool.part.state)
-        .flatMap((content) => (content.type === "text" ? [content.text] : [content.name ?? content.uri]))
-        .join("\\n")
-        .trim()
-      for (const att of splitAttachment(stripAnsi(text)).attachments) {
-        if (!seen.has(att.id)) {
-          seen.add(att.id)
+      for (const att of extractToolAttachments(tool.part.state)) {
+        const key = att.id || `${att.file_path ?? ""}|${att.title}`
+        if (!seen.has(key)) {
+          seen.add(key)
           out.push(att)
         }
       }
@@ -249,14 +261,13 @@ def main() -> int:
   })
   return <For each={attachments()}>{(attachment) => <AttachmentCard attachment={attachment} />}</For>
 }"""
-        if old_fn in gtext:
-            gtext = gtext.replace(old_fn, new_fn, 1)
-            gchanged = True
+                gtext = gtext[:idx_fn] + new_block + gtext[idx_end + 2:]
+                gchanged = True
 
     if "toolDisplayContent" not in gtext:
         gtext = gtext.replace(
-            'import { splitAttachment, type AttachmentRecord } from "../../util/attachment"',
-            'import { splitAttachment, type AttachmentRecord } from "../../util/attachment"\nimport { toolDisplayContent } from "../../util/tool-display"',
+            'import { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"',
+            'import { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"\nimport { toolDisplayContent } from "../../util/tool-display"',
             1,
         )
         gchanged = True

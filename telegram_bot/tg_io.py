@@ -155,6 +155,104 @@ class ChatIO:
             logger.error(f"document fallback failed: {e}")
             return None
 
+    async def send_attachment(
+        self,
+        bot,
+        chat_id,
+        file_path: str,
+        *,
+        kind: str = "",
+        caption: str = "",
+        markup=None,
+        patient: bool = True,
+    ):
+        """Send an attachment card file safely through the per-chat rate limiter.
+
+        Validates file readability/size (0 < size <= 50 MB), falls back from
+        send_photo -> send_document on Telegram image rejections, and falls back
+        to plain text caption if HTML entity parsing fails.
+        """
+        import os as _os
+
+        try:
+            size = _os.path.getsize(file_path)
+        except OSError as exc:
+            logger.warning("attachment missing (%s): %s", file_path, exc)
+            return None
+        if size <= 0:
+            name = _os.path.basename(file_path)
+            return await self._call(
+                lambda: bot.send_message(
+                    chat_id,
+                    f"📎 {name} is 0 bytes (empty file — skipped).",
+                    reply_markup=markup,
+                ),
+                patient=patient,
+            )
+        if size > 50 * 1024 * 1024:
+            name = _os.path.basename(file_path)
+            mb = size / (1024 * 1024)
+            return await self._call(
+                lambda: bot.send_message(
+                    chat_id,
+                    f"📎 {name} ({mb:.1f} MB) exceeds Telegram's 50 MB bot upload limit.",
+                    reply_markup=markup,
+                ),
+                patient=patient,
+            )
+
+        cap_html = ui.fit_html(caption, 1000) if caption else ""
+        cap_plain = ui.strip_tags(cap_html)[:1000] if cap_html else ""
+        timeouts = {"read_timeout": 60, "write_timeout": 60, "connect_timeout": 30, "pool_timeout": 30}
+
+        async def _upload(method: str, cap: str, parse_mode):
+            kw = {
+                "caption": cap or None,
+                "parse_mode": parse_mode if cap else None,
+                "reply_markup": markup,
+            }
+            async def _invoke(extra):
+                with open(file_path, "rb") as fh:
+                    merged = {**kw, **extra}
+                    if method == "photo":
+                        return await bot.send_photo(chat_id, fh, **merged)
+                    if method == "audio":
+                        return await bot.send_audio(chat_id, fh, **merged)
+                    if method == "video":
+                        return await bot.send_video(chat_id, fh, **merged)
+                    return await bot.send_document(chat_id, fh, **merged)
+
+            try:
+                return await _invoke(timeouts)
+            except TypeError:
+                return await _invoke({})
+
+        primary = "photo" if kind == "image" else ("audio" if kind == "audio" else ("video" if kind == "video" else "document"))
+        try:
+            try:
+                return await self._call(lambda: _upload(primary, cap_html, HTML), patient=patient)
+            except BadRequest as exc:
+                if _PARSE_ERR.search(str(exc)):
+                    try:
+                        return await self._call(lambda: _upload(primary, cap_plain, None), patient=patient)
+                    except BadRequest as doc_exc:
+                        if primary == "photo":
+                            logger.warning("send_photo failed (%s), falling back to document", doc_exc)
+                            return await self._call(lambda: _upload("document", cap_plain, None), patient=patient)
+                        raise
+                if primary == "photo":
+                    logger.warning("send_photo failed (%s), falling back to document", exc)
+                    try:
+                        return await self._call(lambda: _upload("document", cap_html, HTML), patient=patient)
+                    except BadRequest as parse_exc:
+                        if _PARSE_ERR.search(str(parse_exc)):
+                            return await self._call(lambda: _upload("document", cap_plain, None), patient=patient)
+                        raise
+                raise
+        except Exception as exc:
+            logger.warning("attachment card send failed (%s): %s", file_path, exc)
+            return None
+
     async def send_voice(self, target, data: bytes, filename: str = "harvis.ogg",
                          caption: str = "", markup=None, patient: bool = True):
         """Send an Ogg/Opus voice note (or audio fallback) through the chat rate limiter."""

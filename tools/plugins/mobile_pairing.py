@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -29,7 +30,17 @@ PLUGIN_SCHEMA = {
     ),
     "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+            "mode": {
+                "type": "string",
+                "enum": ["auto", "tailscale", "lan"],
+                "description": (
+                    "Connection route baked into the QR URL. 'auto' (default) uses Tailscale "
+                    "when an Android/iOS peer is online on the tailnet, otherwise the home Wi-Fi LAN. "
+                    "'tailscale' forces the remote Tailscale URL; 'lan' forces the Wi-Fi LAN URL."
+                ),
+            }
+        },
     },
 }
 
@@ -60,6 +71,32 @@ def _lan_relay_up(ip: str) -> bool:
             return True
     except OSError:
         return False
+
+
+def _tailscale_info() -> dict:
+    """Return Tailscale state: local Tailscale IPv4, Running flag, mobile peer online."""
+    info = {"ip": "", "active": False, "mobile_online": False}
+    ts = shutil.which("tailscale")
+    if not ts:
+        return info
+    rc, out = _run([ts, "status", "--json"], timeout=5)
+    if rc != 0:
+        return info
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return info
+    if data.get("BackendState") != "Running":
+        return info
+    info["active"] = True
+    for addr in (data.get("Self") or {}).get("TailscaleIPs") or []:
+        if addr and ":" not in addr:
+            info["ip"] = addr
+            break
+    for peer in (data.get("Peer") or {}).values():
+        if peer.get("Online") and str(peer.get("OS", "")).lower() in ("android", "ios"):
+            info["mobile_online"] = True
+    return info
 
 
 def _run(cmd: list[str], timeout: float = 8.0) -> tuple[int, str]:
@@ -118,6 +155,67 @@ def _companion_pair_code() -> tuple[str | None, int, str]:
         return None, 0, str(exc)
 
 
+def _pair_link(desktop_url: str, companion_url: str) -> tuple[str | None, int, str]:
+    """Create a single-use click-to-pair token stored by the companion."""
+    try:
+        from brain import mobile_companion as mc
+
+        state = mc.load_state()
+        token = mc.create_pair_link(state, desktop_url=desktop_url, companion_url=companion_url)
+        mc.save_state(state)
+        return token, int(mc.LINK_TTL_SECONDS), ""
+    except Exception as exc:  # noqa: BLE001
+        return None, 0, str(exc)
+
+
+def _tg_send_button(text: str, button_label: str, button_url: str) -> str:
+    """Send a Telegram message with a single inline URL button. Returns an error string or ''."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM") or ""
+    if not token:
+        try:
+            from config import TELEGRAM_BOT_TOKEN as cfg_token
+            token = cfg_token or ""
+        except Exception:  # noqa: BLE001
+            token = ""
+    if not token:
+        return "TELEGRAM_BOT_TOKEN not configured"
+    try:
+        from config import TELEGRAM_ALLOWED_USERS
+    except Exception:  # noqa: BLE001
+        TELEGRAM_ALLOWED_USERS = []
+    chat_ids = list(TELEGRAM_ALLOWED_USERS or [])
+    env_chat = os.getenv("HARVIS_TELEGRAM_CHAT", "").strip()
+    if env_chat:
+        try:
+            chat_ids = [int(env_chat)]
+        except ValueError:
+            pass
+    if not chat_ids:
+        return "no Telegram chat configured"
+    payload = {
+        "chat_id": chat_ids[0],
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+        "reply_markup": {"inline_keyboard": [[{"text": button_label, "url": button_url}]]},
+    }
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=12) as resp:
+            obj = json.loads(resp.read().decode("utf-8") or "{}")
+        if obj.get("ok"):
+            return ""
+        return str(obj.get("description") or "Telegram rejected the message")
+    except Exception as exc:  # noqa: BLE001
+        return str(exc)
+
+
 def _adb_reverse() -> list[str]:
     """Set adb reverse on phones that have HARVIS Mobile installed."""
     adb = shutil.which("adb") or ("/usr/bin/adb" if Path("/usr/bin/adb").exists() else "")
@@ -166,15 +264,55 @@ def _make_qr(server_url: str, code: str) -> tuple[Path | None, str]:
 
 
 def handler(args) -> dict:
+    args = args or {}
+    mode = str(args.get("mode") or "auto").lower()
+    if mode not in ("auto", "tailscale", "lan"):
+        mode = "auto"
     port, password = _service_info()
     lan_ip = _lan_ip()
-    use_lan = _lan_relay_up(lan_ip)
-    server_url = f"http://{lan_ip}:{LAN_RELAY_PORT}" if use_lan else f"http://127.0.0.1:{port}"
-    companion_url = f"http://{lan_ip}:18792" if use_lan else "http://127.0.0.1:18792"
+    lan_relay = _lan_relay_up(lan_ip)
+    ts = _tailscale_info()
+    use_tailscale = False
+    if ts["ip"] and ts["active"]:
+        if mode == "tailscale":
+            use_tailscale = True
+        elif mode == "auto" and ts["mobile_online"]:
+            use_tailscale = True
+        elif mode == "auto" and not lan_relay:
+            use_tailscale = True
+    use_lan = (not use_tailscale) and lan_relay and mode != "tailscale"
+    if use_tailscale:
+        server_url = f"http://{ts['ip']}:{LAN_RELAY_PORT}"
+        companion_url = f"http://{ts['ip']}:18792"
+    elif use_lan:
+        server_url = f"http://{lan_ip}:{LAN_RELAY_PORT}"
+        companion_url = f"http://{lan_ip}:18792"
+    else:
+        server_url = f"http://127.0.0.1:{port}"
+        companion_url = "http://127.0.0.1:18792"
 
     oc_code, oc_ttl, oc_err = _opencode_pair_code(port, password)
     comp_code, comp_ttl, comp_err = _companion_pair_code()
     reverse_notes = _adb_reverse()
+
+    # click-to-pair link: reachable over the same route the QR uses
+    pair_base = server_url.rsplit(":", 1)[0]
+    link_token, link_ttl, link_err = (None, 0, "no companion url")
+    pair_link = ""
+    if use_lan or use_tailscale:
+        link_token, link_ttl, link_err = _pair_link(server_url, companion_url)
+        if link_token:
+            pair_link = f"http://{companion_url.split('://', 1)[-1]}/pair/{link_token}"
+            # companion_url already carries host:port -> keep it verbatim
+            pair_link = f"{companion_url.rstrip('/')}/pair/{link_token}"
+
+    button_note = ""
+    if pair_link:
+        button_note = _tg_send_button(
+            "<b>HARVIS Mobile pairing</b>\nTap the button to pair this phone in one step.",
+            "🔗 Click to pair",
+            pair_link,
+        )
 
     qr_path = None
     qr_err = ""
@@ -184,7 +322,10 @@ def handler(args) -> dict:
     lines = ["HARVIS Mobile pairing"]
     if oc_code:
         lines.append(f"OpenCode pairing code: {oc_code} (valid {max(1, oc_ttl // 60)} min)")
-        lines.append(f"Desktop URL: {server_url}" + (" (Wi-Fi LAN, no adb needed)" if use_lan else ""))
+        if use_tailscale:
+            lines.append(f"Desktop URL: {server_url} (Tailscale tailnet, works away from home)")
+        else:
+            lines.append(f"Desktop URL: {server_url}" + (" (Wi-Fi LAN, no adb needed)" if use_lan else ""))
     else:
         lines.append(f"OpenCode pairing code: FAILED ({oc_err})")
     if comp_code:
@@ -197,12 +338,25 @@ def handler(args) -> dict:
     elif oc_code:
         lines.append(f"QR image: FAILED ({qr_err})")
     lines.append("Phone connection: " + "; ".join(reverse_notes))
-    if use_lan:
+    if use_tailscale:
+        lines.append(
+            f"Tailscale mode active: phone must have the Tailscale app connected "
+            f"(desktop tailnet IP {ts['ip']}). Works from any network."
+        )
+    elif use_lan:
         lines.append(f"LAN mode active: phone and desktop must be on the same Wi-Fi (desktop {lan_ip}).")
     else:
         lines.append("LAN mode not active: start harvis-lan-relay or connect the phone to adb.")
+    if ts["active"] and not ts["mobile_online"]:
+        lines.append("Tailscale running but no phone peer is online — open the Tailscale app on the phone and turn it on for remote QR.")
     if oc_code and qr_path:
         lines.append("Scan the QR in HARVIS Mobile, or enter the URL and OpenCode code by hand.")
+    if pair_link:
+        lines.append(f"Click-to-pair button sent to Telegram: {pair_link} (valid {max(1, link_ttl // 60)} min)")
+        if button_note:
+            lines.append(f"Telegram button FAILED: {button_note}")
+    elif link_err:
+        lines.append(f"Click-to-pair link: not created ({link_err})")
     lines.append("Codes expire quickly; call mobile_pairing again for fresh ones.")
 
     ok = bool(oc_code or comp_code)

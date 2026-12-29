@@ -258,6 +258,28 @@ def list_attachments(limit: int = 50) -> list[dict]:
     return out
 
 
+def find_attachment(file_path: str = "", title: str = "", limit: int = 200) -> dict | None:
+    """Find the most recent persisted attachment record matching file_path and/or title."""
+    fp = os.path.expanduser(str(file_path or "").strip())
+    ttl = str(title or "").strip()
+    if not fp and not ttl:
+        return None
+    records = list_attachments(limit=limit)
+    if fp and ttl:
+        for r in records:
+            if r.get("file_path") == fp and r.get("title") == ttl:
+                return r
+    if fp:
+        for r in records:
+            if r.get("file_path") == fp:
+                return r
+    if ttl:
+        for r in records:
+            if r.get("title") == ttl:
+                return r
+    return None
+
+
 def raw_url(att_id: str) -> str:
     return f"/companion/attachments/{quote(att_id)}/raw"
 

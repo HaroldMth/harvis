@@ -31,8 +31,9 @@ from brain.modes import get_fallback_chain, get_engine
 from config import GROQ_API_KEY
 import requests
 
-# Provider chain (DL DeepSeek V4.1 Flash -> Groq 120B / Qwen -> Fallbacks)
+# Provider chain (OmniRoute GPT-5.6 Luna -> DL DeepSeek V4.1 Flash -> Groq 120B / Qwen -> Fallbacks)
 DEEP_PROVIDERS = [
+    {"name": "omniroute",          "func": call_omniroute},
     {"name": "dl_deepseek",        "func": call_dl_deepseek},
     {"name": "groq_120b",          "func": call_groq_120b},
     {"name": "groq",               "func": call_groq},
@@ -42,7 +43,6 @@ DEEP_PROVIDERS = [
     {"name": "pollinations_sol",   "func": call_pollinations_sol},
     {"name": "mistral",            "func": call_mistral},
     {"name": "opus_proxy",         "func": call_opus_proxy},
-    {"name": "omniroute",          "func": call_omniroute},
     {"name": "omegatech_secret",   "func": call_omegatech_secret},
 ]
 

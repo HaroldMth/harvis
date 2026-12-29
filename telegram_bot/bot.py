@@ -11,6 +11,7 @@ import time
 import json
 import asyncio
 import logging
+import threading
 import re
 import base64
 import io
@@ -207,6 +208,7 @@ def is_user_allowed(user_id: int, username: str = "") -> bool:
 _attachment_bot = None
 _attachment_loop = None
 _attachment_futures: dict = {}
+_attachment_lock = threading.Lock()
 
 
 def _bind_attachment_loop(bot_obj, loop) -> None:
@@ -250,7 +252,8 @@ def register_attachment_sink(app) -> None:
             logger.warning("attachment sink skipped: chat_id=%r loop=%r", chat_id, loop)
             return
         fut = asyncio.run_coroutine_threadsafe(_send_attachment_card(chat_id, record), loop)
-        _attachment_futures.setdefault(int(chat_id), []).append(fut)
+        with _attachment_lock:
+            _attachment_futures.setdefault(int(chat_id), []).append(fut)
 
     from brain.attachments import set_surface_sink
     set_surface_sink(sink)
@@ -264,12 +267,16 @@ async def _drain_attachment_futures(chat_id) -> None:
         key = int(chat_id)
     except (TypeError, ValueError):
         return
-    futs = _attachment_futures.pop(key, [])
-    for fut in futs:
-        try:
-            await asyncio.wrap_future(fut)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("attachment send future failed: %s", exc)
+    while True:
+        with _attachment_lock:
+            futs = _attachment_futures.pop(key, [])
+        if not futs:
+            break
+        for fut in futs:
+            try:
+                await asyncio.wrap_future(fut)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("attachment send future failed: %s", exc)
 
 
 async def _send_attachment_card(chat_id, record) -> None:
@@ -287,22 +294,19 @@ async def _send_attachment_card(chat_id, record) -> None:
     kind = record.get("kind") or ""
     path = record["file_path"]
     try:
-        if kind == "image":
-            try:
-                with open(path, "rb") as fh:
-                    await _attachment_bot.send_photo(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
-                return
-            except Exception as photo_exc:
-                logger.warning("send_photo failed (%s), falling back to document", photo_exc)
-        with open(path, "rb") as fh:
-            if kind == "audio":
-                await _attachment_bot.send_audio(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
-            elif kind == "video":
-                await _attachment_bot.send_video(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
-            else:
-                await _attachment_bot.send_document(chat_id, fh, caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("attachment card send failed: %s", exc)
+        cid_key = int(chat_id)
+    except (TypeError, ValueError):
+        cid_key = chat_id
+    io = tio.get_io(cid_key)
+    await io.send_attachment(
+        _attachment_bot,
+        chat_id,
+        path,
+        kind=kind,
+        caption=caption,
+        markup=markup,
+        patient=True,
+    )
 
 
 async def _run_attachment_action(update, context, query, att_id: str, idx: int, confirm: bool) -> None:
@@ -2008,7 +2012,7 @@ async def process_chat_query(
                         InlineKeyboardButton("📋 View Logs", callback_data=f"bglog_{bg_pid}")
                     ]
                 ])
-                await io.send(update.message, bg_card, reply_markup=bg_kb, patient=True)
+                await io.send(update.message, bg_card, markup=bg_kb, patient=True)
         except Exception as bg_err:
             logger.warning(f"Error delivering background proc bubble: {bg_err}")
 

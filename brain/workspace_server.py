@@ -31,6 +31,7 @@ from brain.attachments import (
     ATTACHMENTS_DIR,
     AttachmentError,
     dispatch_action,
+    find_attachment,
     get_attachment,
     list_attachments,
 )
@@ -154,6 +155,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     except Exception:
                         continue
             self._json(200, {"data": list_attachments(limit), "history": history, "chat": _read_chat()})
+            return
+        if path == "/api/attachments/resolve":
+            fp = (query.get("file_path") or [""])[0]
+            ttl = (query.get("title") or [""])[0]
+            rec = find_attachment(file_path=fp, title=ttl)
+            if rec is None:
+                self._json(404, {"error": "attachment not found"})
+                return
+            self._json(200, {"attachment": rec})
             return
         m = re.match(r"^/api/attachments/(att_[a-f0-9]{12})/view$", path)
         if m:

@@ -11,7 +11,7 @@ import zipfile
 
 import pytest
 
-from brain import attachments, mobile_companion as mc, viewer_handlers
+from brain import attachments, mobile_companion as mc, viewer_handlers, workspace_server
 from brain import virtual_desktop as vdmod
 
 
@@ -294,3 +294,33 @@ def test_attachment_skip_dispatch_logs_without_queuing(att_home, tmp_path, monke
     assert res["prompt"] == "run step 1"
     assert called["opencode"] == 0
     assert not attachments.PENDING_FILE.exists()
+
+
+def test_attachment_resolve_endpoints(companion, att_home, tmp_path):
+    import urllib.parse
+
+    base, state_file, _ = companion
+    token = _pair(base, state_file)
+    f = tmp_path / "mem.md"
+    f.write_text("# mem")
+    rec = attachments.create_attachment(f, title="Memory Note")
+
+    q_path = urllib.parse.urlencode({"file_path": str(f), "title": "Memory Note"})
+    status, body = _req(base, "GET", f"/companion/attachments/resolve?{q_path}", token=token)
+    assert status == 200 and body["attachment"]["id"] == rec["id"]
+
+    status, _ = _req(base, "GET", "/companion/attachments/resolve?file_path=/no/such/file.md", token=token)
+    assert status == 404
+
+    srv = workspace_server.make_server("127.0.0.1", 0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ws_base = f"http://127.0.0.1:{srv.server_address[1]}"
+        status, body = _req(ws_base, "GET", f"/api/attachments/resolve?{q_path}")
+        assert status == 200 and body["attachment"]["id"] == rec["id"]
+        status, _ = _req(ws_base, "GET", "/api/attachments/resolve?file_path=/missing.md")
+        assert status == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()

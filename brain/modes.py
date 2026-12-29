@@ -9,8 +9,10 @@ Simplified 2-Tier Engine Architecture:
 MODES = ("normal", "fast")
 DEFAULT_MODE = "normal"
 
-DEFAULT_ENGINE = "gemini-3.5-flash-lite"
+DEFAULT_ENGINE = "cx/gpt-5.6-luna"
 DEFAULT_FALLBACKS = [
+    "openrouter/openai/gpt-5.6-luna",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.5-flash",
     "openai/gpt-5.3-codex",
@@ -18,8 +20,10 @@ DEFAULT_FALLBACKS = [
     "qwen/qwen3.8-27b",
 ]
 
-FAST_ENGINE = "gemini-3.5-flash-lite"
+FAST_ENGINE = "cx/gpt-5.6-luna"
 FAST_FALLBACKS = [
+    "openrouter/openai/gpt-5.6-luna",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "qwen/qwen3.8-27b",
     "codestral-latest",
