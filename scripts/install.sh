@@ -54,19 +54,23 @@ if [ ! -f "$HOME/.harvis/harvis-icon.png" ]; then
   curl -fsSL "$RELEASE_BASE/harvis-icon.png" -o "$HOME/.harvis/harvis-icon.png" || warn "Could not download harvis-icon.png (optional)"
 fi
 
-# 3. Portable launcher (~/.local/bin/harvis) — never hardcodes /home/harold
-cat > "$LOCAL_BIN/harvis" <<'EOF'
+# 3. Portable launcher (~/.local/bin/harvis) — syncs .env on every launch & never hardcodes /home/harold
+cat > "$LOCAL_BIN/harvis" <<EOF
 #!/usr/bin/env bash
-export OPENCODE_CONFIG="${OPENCODE_CONFIG:-$HOME/.harvis/opencode.json}"
-export OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$HOME/.harvis/tui}"
-export HARVIS_BRIDGE_URL="${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
-export HARVIS_WORKSPACE_URL="${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
-if [ -z "${TOKENHARBOR_API_KEY:-}" ] && [ -f "$HOME/.tokens" ]; then
-  _th_key="$(grep -m1 '^TOKENHARBOR_API_KEY=' "$HOME/.tokens" 2>/dev/null | cut -d= -f2-)"
-  [ -n "$_th_key" ] && export TOKENHARBOR_API_KEY="$_th_key"
+export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-\$HOME/.harvis/opencode.json}"
+export OPENCODE_CONFIG_DIR="\${OPENCODE_CONFIG_DIR:-\$HOME/.harvis/tui}"
+export HARVIS_BRIDGE_URL="\${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
+export HARVIS_WORKSPACE_URL="\${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
+export HARVIS_REPO="\${HARVIS_REPO:-$REPO_ROOT}"
+if [ -x "\$HARVIS_REPO/.venv/bin/python" ] && [ -f "\$HARVIS_REPO/scripts/sync-env.py" ]; then
+  "\$HARVIS_REPO/.venv/bin/python" "\$HARVIS_REPO/scripts/sync-env.py" >/dev/null 2>&1 || true
+fi
+if [ -z "\${TOKENHARBOR_API_KEY:-}" ] && [ -f "\$HOME/.tokens" ]; then
+  _th_key="\$(grep -m1 '^TOKENHARBOR_API_KEY=' "\$HOME/.tokens" 2>/dev/null | cut -d= -f2-)"
+  [ -n "\$_th_key" ] && export TOKENHARBOR_API_KEY="\$_th_key"
   unset _th_key
 fi
-exec "$HOME/.harvis/bin/harvis-tui" "$@"
+exec "\$HOME/.harvis/bin/harvis-tui" "\$@"
 EOF
 chmod +x "$LOCAL_BIN/harvis"
 
@@ -76,9 +80,15 @@ if [ ! -f "$TUI_DIR/service.json" ]; then
   chmod 600 "$TUI_DIR/service.json"
 fi
 
-# 4. Interactive .env setup (only if running interactively and values are missing)
+# 4. Seed full .env from .env.example (only copy when missing so existing values are kept)
 ENV_FILE="$REPO_ROOT/.env"
-touch "$ENV_FILE"
+if [ ! -f "$ENV_FILE" ]; then
+  if [ -f "$REPO_ROOT/.env.example" ]; then
+    cp "$REPO_ROOT/.env.example" "$ENV_FILE"
+  else
+    touch "$ENV_FILE"
+  fi
+fi
 chmod 600 "$ENV_FILE"
 
 set_env_if_missing() {

@@ -108,12 +108,16 @@ def _find_kitty():
 
 
 def _launcher_script():
-    return """#!/usr/bin/env bash
-export OPENCODE_CONFIG="${OPENCODE_CONFIG:-$HOME/.harvis/opencode.json}"
-export OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$HOME/.harvis/tui}"
-export HARVIS_BRIDGE_URL="${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
-export HARVIS_WORKSPACE_URL="${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
-if [ -z "${TOKENHARBOR_API_KEY:-}" ] && [ -f "$HOME/.tokens" ]; then
+    return f"""#!/usr/bin/env bash
+export OPENCODE_CONFIG="${{OPENCODE_CONFIG:-$HOME/.harvis/opencode.json}}"
+export OPENCODE_CONFIG_DIR="${{OPENCODE_CONFIG_DIR:-$HOME/.harvis/tui}}"
+export HARVIS_BRIDGE_URL="${{HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}}"
+export HARVIS_WORKSPACE_URL="${{HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}}"
+export HARVIS_REPO="${{HARVIS_REPO:-{ROOT}}}"
+if [ -x "$HARVIS_REPO/.venv/bin/python" ] && [ -f "$HARVIS_REPO/scripts/sync-env.py" ]; then
+  "$HARVIS_REPO/.venv/bin/python" "$HARVIS_REPO/scripts/sync-env.py" >/dev/null 2>&1 || true
+fi
+if [ -z "${{TOKENHARBOR_API_KEY:-}}" ] && [ -f "$HOME/.tokens" ]; then
   _th_key="$(grep -m1 '^TOKENHARBOR_API_KEY=' "$HOME/.tokens" 2>/dev/null | cut -d= -f2-)"
   [ -n "$_th_key" ] && export TOKENHARBOR_API_KEY="$_th_key"
   unset _th_key
@@ -601,9 +605,15 @@ class Installer(App):
                     break
             bar.advance(1)
 
-        if values and not DRY:
+        if not DRY:
             try:
-                save_env(target, values)
+                env_file = ROOT / ".env"
+                if not env_file.exists():
+                    example = ROOT / ".env.example"
+                    env_file.write_text(example.read_text() if example.exists() else "")
+                    env_file.chmod(0o600)
+                if values:
+                    save_env(target, values)
             except OSError as err:
                 self.failed.append(f"Saving keys ({err})")
         log.write(f"keys: {', '.join(values) or 'none'} -> {target}")
