@@ -8,11 +8,14 @@ from config import (
     POLLINATIONS_API_KEY,
     GROQ_API_KEY,
     OPENROUTER_API_KEY,
+    OPENROUTER_MODEL,
     CEREBRAS_API_KEY,
     MISTRAL_API_KEY,
     COHERE_API_KEY,
     OMNIROUTE_API_KEY,
     OPUS_PROXY_API_KEY,
+    TOKENHARBOR_API_KEY,
+    TOKENHARBOR_MODEL,
     DIRECTIONALLY_LOCAL_API_KEY,
     personalize,
 )
@@ -812,27 +815,210 @@ def call_groq(history, system_prompt=None, stream_callback=None, enable_tools=Tr
     return res
 
 
-def call_openrouter(history, system_prompt=None, stream_callback=None):
+def call_opencode_server(history, system_prompt=None, stream_callback=None, enable_tools=True, model=None, extra_tools=None, **kwargs):
+    """Route a turn through the local harvis-tui OpenCode server (zero API keys required).
+
+    Uses ~/.harvis/tui/service.json (port + password) and the built-in OpenCode
+    free models (default: opencode/deepseek-v4.1-flash-free). Raises cleanly so
+    brain/router.py falls back to external providers if the server is offline or
+    hits a free-tier limit.
+    """
+    import base64
+    import time
+    import urllib.request
+    from pathlib import Path
+
+    if os.getenv("HARVIS_DISABLE_OPENCODE_PROVIDER", "").strip() in ("1", "true", "yes"):
+        raise RuntimeError("OpenCode server provider disabled by HARVIS_DISABLE_OPENCODE_PROVIDER.")
+
+    svc_path = Path(os.path.expanduser("~/.harvis/tui/service.json"))
+    if not svc_path.exists():
+        raise RuntimeError("OpenCode service.json not found (harvis-tui not started).")
+
+    try:
+        svc = json.loads(svc_path.read_text(encoding="utf-8"))
+        port = int(svc.get("port") or 18791)
+        password = str(svc.get("password") or "")
+    except Exception as exc:
+        raise RuntimeError(f"Could not read OpenCode service.json: {exc}") from exc
+
+    model_spec = model or os.getenv("HARVIS_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free")
+    if "/" in model_spec:
+        provider_id, model_id = model_spec.split("/", 1)
+    else:
+        provider_id, model_id = "opencode", model_spec
+
+    # Build a compact prompt from the latest user turn (plus brief history if present).
+    latest_user = ""
+    context_lines = []
+    for msg in history[-8:]:
+        role = msg.get("role")
+        content = msg.get("content")
+        text = content if isinstance(content, str) else ""
+        if not text:
+            continue
+        if role == "user":
+            latest_user = text
+            context_lines.append(f"User: {text}")
+        elif role == "assistant":
+            context_lines.append(f"Assistant: {text[:1500]}")
+
+    prompt_text = "\n\n".join(context_lines) if len(context_lines) > 1 else (latest_user or "")
+    if not prompt_text.strip():
+        raise RuntimeError("No text prompt to send to OpenCode server.")
+
+    auth = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
+    base = f"http://127.0.0.1:{port}"
+    headers = {
+        "Authorization": f"Basic {auth}",
+        "Content-Type": "application/json",
+        "accept": "application/json",
+    }
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _req(method, path, body=None, timeout=15):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            return json.loads(raw)
+
+    try:
+        created = _req(
+            "POST",
+            "/api/session",
+            {
+                "title": "HARVIS Telegram Turn",
+                "model": {"providerID": provider_id, "id": model_id},
+            },
+            timeout=6,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"OpenCode server unreachable on 127.0.0.1:{port}: {exc}") from exc
+
+    sid = (created.get("data") or {}).get("id")
+    if not sid:
+        raise RuntimeError("OpenCode server did not return a session id.")
+
+    try:
+        _req("POST", f"/api/session/{sid}/prompt", {"text": prompt_text}, timeout=15)
+
+        deadline = time.time() + float(os.getenv("HARVIS_OPENCODE_TIMEOUT", "90"))
+        text_out = ""
+        reasoning_out = ""
+        while time.time() < deadline:
+            time.sleep(0.8)
+            msgs = (_req("GET", f"/api/session/{sid}/message?limit=12", timeout=10).get("data") or [])
+            asst_msgs = [m for m in msgs if isinstance(m, dict) and m.get("type") == "assistant"]
+            if not asst_msgs:
+                continue
+            # API returns newest first; check the newest assistant message.
+            latest = asst_msgs[0]
+            if latest.get("error"):
+                raise RuntimeError(f"OpenCode error: {latest.get('error')}")
+            parts = latest.get("content") or []
+            cur_text = "".join(
+                str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text"
+            ).strip()
+            cur_reason = "".join(
+                str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "reasoning"
+            ).strip()
+            has_tool = any(isinstance(p, dict) and p.get("type") == "tool" for p in parts)
+            completed = bool((latest.get("time") or {}).get("completed"))
+            finish = latest.get("finish")
+
+            if completed and (finish == "stop" or (cur_text and not has_tool)):
+                text_out = cur_text
+                reasoning_out = cur_reason
+                break
+
+        if not text_out:
+            raise RuntimeError("OpenCode server timed out or returned empty content.")
+
+        lower_text = text_out.lower()
+        if "used today's free messages" in lower_text or "freeusagelimiterror" in lower_text:
+            raise RuntimeError(f"OpenCode free limit reached: {text_out[:120]}")
+
+        if stream_callback:
+            try:
+                stream_callback(text_out)
+            except Exception:
+                pass
+
+        return {
+            "content": text_out,
+            "reasoning_content": reasoning_out or None,
+            "tool_call": None,
+            "tool_args": None,
+            "routed_model": f"{provider_id}/{model_id}",
+        }
+    finally:
+        try:
+            _req("DELETE", f"/api/session/{sid}", timeout=5)
+        except Exception:
+            pass
+
+
+def call_tokenharbor(history, system_prompt=None, stream_callback=None, enable_tools=True, model=None, extra_tools=None, **kwargs):
+    """Token Harbor OpenAI-compatible endpoint (e.g. deepseek-v4.1-flash:free, mimo-v2.6-flash:free)."""
+    if not TOKENHARBOR_API_KEY:
+        raise ValueError("Token Harbor API key is not configured.")
+
+    url = "https://tokenharbor.ai/v1/chat/completions"
+    chosen_model = model or TOKENHARBOR_MODEL or "deepseek-v4.1-flash:free"
+    messages = map_history_to_openai(history, system_prompt)
+
+    tools = get_openai_tools()
+    if extra_tools:
+        tools = tools + [{"type": "function", "function": t} for t in extra_tools]
+
+    payload = {
+        "model": chosen_model,
+        "messages": messages,
+    }
+    if enable_tools and tools:
+        payload["tools"] = tools
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {TOKENHARBOR_API_KEY}",
+    }
+
+    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+    res["routed_model"] = chosen_model
+    return res
+
+
+def call_openrouter(history, system_prompt=None, stream_callback=None, enable_tools=True, model=None, extra_tools=None, **kwargs):
+    """OpenRouter OpenAI-compatible endpoint (defaults to particle-ai/particle-1:free)."""
     if not OPENROUTER_API_KEY:
         raise ValueError("OpenRouter API key is not configured.")
-        
+
     url = "https://openrouter.ai/api/v1/chat/completions"
+    chosen_model = model or OPENROUTER_MODEL or "particle-ai/particle-1:free"
     messages = map_history_to_openai(history, system_prompt)
-    
+
+    tools = get_openai_tools()
+    if extra_tools:
+        tools = tools + [{"type": "function", "function": t} for t in extra_tools]
+
     payload = {
-        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "model": chosen_model,
         "messages": messages,
-        "tools": get_openai_tools(),
     }
-    
+    if enable_tools and tools:
+        payload["tools"] = tools
+
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "HTTP-Referer": "https://harvis.local",
-        "X-Title": "HARVIS Assistant"
+        "X-Title": "HARVIS Assistant",
     }
-    
-    return call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=20)
+
+    res = call_openai_compatible(url, headers, payload, stream_callback=stream_callback, timeout=60)
+    res["routed_model"] = chosen_model
+    return res
 
 
 def call_cerebras(history, system_prompt=None, stream_callback=None):

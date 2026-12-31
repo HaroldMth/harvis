@@ -36,7 +36,7 @@ LOG = logging.getLogger("harvis.remote")
 CONNECT_TIMEOUT = 150.0        # first use may wait for the KDE consent dialog
 BATCH_TIMEOUT = 8.0
 IDLE_CLOSE_SECONDS = 90.0      # close the portal session after this much inactivity
-STREAM_LINGER_SECONDS = 5.0    # keep the pipeline briefly after the last viewer leaves
+STREAM_LINGER_SECONDS = 20.0   # keep the pipeline briefly after the last viewer leaves
 MAX_EVENTS_PER_BATCH = 200
 
 
@@ -73,6 +73,7 @@ class RemoteDesktop:
         self._pipeline: Any = None
         self._pump_thread: threading.Thread | None = None
         self._pump_stop = threading.Event()
+        self._stream_spec: tuple[int, int, int] | None = None
 
     # ── event loop plumbing ────────────────────────────────────────────────
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -360,9 +361,17 @@ class RemoteDesktop:
     async def _start_stream(self, width: int, quality: int, fps: int) -> None:
         await self._ensure_connected()
         self._last_activity = time.time()
+        spec = (int(width), int(quality), int(fps))
+        restart = False
         with self._pl_lock:
             if self._pipeline is not None:
-                return
+                if self._stream_spec == spec:
+                    return
+                # Settings changed (e.g. the phone switched quality preset).
+                # Restart so the new resolution/fps actually takes effect.
+                restart = True
+        if restart:
+            self._stop_pipeline()
         try:
             import gi
 
@@ -380,7 +389,14 @@ class RemoteDesktop:
         last_err = "pipeline failed to start"
         for use_rate, keepalive in attempts:
             fd = await self._open_fd()
-            rate = f"videorate drop-only=true max-rate={fps} ! " if use_rate else ""
+            # pipewiresrc reports an unknown framerate (0/1) in its caps, so
+            # videorate's max-rate alone does not always drop frames. Add an
+            # explicit output caps filter to make the cap stick.
+            rate = (
+                f"videorate drop-only=true max-rate={fps} ! video/x-raw,framerate={fps}/1 ! "
+                if use_rate
+                else ""
+            )
             ka = " keepalive-time=500" if keepalive else ""
             desc = (
                 f"pipewiresrc fd={fd} path={self._node_id} do-timestamp=true{ka} ! {rate}"
@@ -410,23 +426,39 @@ class RemoteDesktop:
                 continue
             sink = pipeline.get_by_name("sink")
             stop = threading.Event()
-            thread = threading.Thread(target=self._pump, args=(Gst, sink, stop), name="harvis-remote-pump", daemon=True)
+            thread = threading.Thread(
+                target=self._pump, args=(Gst, sink, stop, int(fps)), name="harvis-remote-pump", daemon=True
+            )
             with self._pl_lock:
                 self._pipeline = pipeline
                 self._pump_stop = stop
                 self._pump_thread = thread
+                self._stream_spec = spec
             thread.start()
             LOG.info("remote stream started (width=%s quality=%s fps=%s rate=%s keepalive=%s)", width, quality, fps, use_rate, keepalive)
             return
         raise RemoteDesktopError(f"could not start screen capture: {last_err}")
 
-    def _pump(self, Gst: Any, sink: Any, stop: threading.Event) -> None:
+    def _pump(self, Gst: Any, sink: Any, stop: threading.Event, fps: int = 15) -> None:
+        # Hard ceiling on what we hand to MJPEG viewers. Even if GStreamer's
+        # videorate lets extra frames through, never publish more than fps/s;
+        # otherwise the phone is flooded (~5 MB/s at 60fps) and input feels
+        # delayed while Wi-Fi and JPEG decoding are saturated.
+        min_interval = 1.0 / max(1, int(fps))
+        # Allow a little scheduling jitter so a pipeline already running at the
+        # requested rate does not lose every other frame just because it
+        # arrives a millisecond early.
+        tolerance = min(0.010, min_interval * 0.25)
+        next_emit = 0.0
         while not stop.is_set():
             try:
-                sample = sink.emit("try-pull-sample", Gst.SECOND // 2)
+                sample = sink.emit("try-pull-sample", 100 * Gst.MSECOND)
             except Exception:  # noqa: BLE001
                 break
             if sample is None:
+                continue
+            now = time.monotonic()
+            if now + tolerance < next_emit:
                 continue
             buf = sample.get_buffer()
             ok, info = buf.map(Gst.MapFlags.READ)
@@ -440,12 +472,14 @@ class RemoteDesktop:
                 self._frame = data
                 self._seq += 1
                 self._cv.notify_all()
+            next_emit = now + min_interval
 
     def _stop_pipeline(self) -> None:
         with self._pl_lock:
             pipeline, thread, stop = self._pipeline, self._pump_thread, self._pump_stop
             self._pipeline = None
             self._pump_thread = None
+            self._stream_spec = None
         if pipeline is None:
             return
         stop.set()

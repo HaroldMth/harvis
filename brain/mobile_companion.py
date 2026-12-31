@@ -625,6 +625,10 @@ class CompanionServer(ThreadingHTTPServer):
 class CompanionHandler(BaseHTTPRequestHandler):
     server: CompanionServer  # type: ignore[assignment]
     protocol_version = "HTTP/1.1"
+    # MJPEG frames are written in many small chunks; without TCP_NODELAY
+    # Nagle's algorithm can stall pointer/touch input replies behind buffered
+    # video data on the LAN.
+    disable_nagle_algorithm = True
 
     # ── helpers ──
     def log_message(self, fmt: str, *args) -> None:  # noqa: D401

@@ -20,6 +20,9 @@ from brain.providers import (
     call_mistral,
     call_gemini,
     call_dl_deepseek,
+    call_opencode_server,
+    call_tokenharbor,
+    call_openrouter,
     call_omegatech_secret,
     call_omegatech,
     call_pollinations,
@@ -33,8 +36,11 @@ import requests
 
 # Provider chain (OmniRoute GPT-5.6 Luna -> DL DeepSeek V4.1 Flash -> Groq 120B / Qwen -> Fallbacks)
 DEEP_PROVIDERS = [
+    {"name": "opencode_server",    "func": call_opencode_server},
     {"name": "omniroute",          "func": call_omniroute},
     {"name": "dl_deepseek",        "func": call_dl_deepseek},
+    {"name": "tokenharbor",        "func": call_tokenharbor},
+    {"name": "openrouter",         "func": call_openrouter},
     {"name": "groq_120b",          "func": call_groq_120b},
     {"name": "groq",               "func": call_groq},
     {"name": "gemini",             "func": call_gemini},

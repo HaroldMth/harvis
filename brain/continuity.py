@@ -260,7 +260,8 @@ def build_working_memory_prompt(session_id: str, active_dir: str = None) -> str:
     sections = []
 
     # 0. Durable facts about Harold (docs/NOTES.md) — kept at the very top of every prompt.
-    for notes_path in (Path("/home/harold/HARVIS/docs/NOTES.md"), Path("/home/harold/HARVIS/NOTES.md")):
+    repo_root = Path(__file__).resolve().parent.parent
+    for notes_path in (repo_root / "docs" / "NOTES.md", repo_root / "NOTES.md"):
         try:
             if notes_path.exists():
                 notes_text = notes_path.read_text(encoding="utf-8").strip()

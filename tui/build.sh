@@ -98,7 +98,7 @@ export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-\$HOME/.harvis/opencode.json}"
 export OPENCODE_CONFIG_DIR="\${OPENCODE_CONFIG_DIR:-\$HOME/.harvis/tui}"
 export HARVIS_BRIDGE_URL="\${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
 export HARVIS_WORKSPACE_URL="\${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
-exec "$BIN_DIR/$BIN_NAME" "\$@"
+exec "\$HOME/.harvis/bin/$BIN_NAME" "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/harvis"
 log "installed wrapper ~/.local/bin/harvis -> $BIN_DIR/$BIN_NAME"

@@ -8,6 +8,7 @@ import { useData } from "../context/data"
 import { use } from "../routes/session/render-context"
 import { DialogButtons, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
+import { fileTypeIcon, useWorkspace, WORKSPACE_ICONS } from "../context/workspace"
 import {
   fetchAttachmentView,
   resolveAttachmentId,
@@ -440,7 +441,13 @@ export function AttachmentCard(props: { attachment: AttachmentRecord }) {
     void activate(props.attachment, index, dialog, runOpts())
   }
 
+  const workspace = useWorkspace()
+
   const openViewer = () => {
+    if (workspace) {
+      workspace.openFile(props.attachment)
+      return
+    }
     if (WEB_NATIVE_KINDS.has(props.attachment.kind)) {
       void resolveAttachmentId(props.attachment)
         .then((attId) => openUrl(workspaceAttachmentUrl(attId)))
@@ -472,12 +479,12 @@ export function AttachmentCard(props: { attachment: AttachmentRecord }) {
         onMouseUp={openViewer}
       >
         <text fg={hoverOpen() ? theme.text.feedback.info.base : theme.text.base} attributes={TextAttributes.BOLD}>
-          {"\u{1F4CE}"} {props.attachment.title}
+          {fileTypeIcon(props.attachment.kind, props.attachment.file_path)} {props.attachment.title}
         </text>
         <Show when={props.attachment.kind}>
           <text fg={theme.text.muted}>[{props.attachment.kind}]</text>
         </Show>
-        <text fg={theme.text.feedback.info.base}>[View]</text>
+        <text fg={theme.text.feedback.info.base}>[Inspect]</text>
       </box>
       <Show when={props.attachment.summary}>
         {(summary) => (
@@ -507,13 +514,13 @@ export function AttachmentCard(props: { attachment: AttachmentRecord }) {
                 }
                 attributes={button.style === "primary" ? TextAttributes.BOLD : undefined}
               >
-                {busy() === index() ? "\u2026" : `[${index() + 1}] ${button.label}`}
+                {busy() === index() ? "…" : `[${index() + 1}] ${button.label}`}
               </text>
             </box>
           )}
         </For>
         <box onMouseUp={openWeb}>
-          <text fg={theme.text.muted}>[Web Viewer]</text>
+          <text fg={theme.text.muted}>{WORKSPACE_ICONS.external}</text>
         </box>
       </box>
     </box>

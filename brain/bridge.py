@@ -43,6 +43,8 @@ OMNIROUTE_URL = os.environ.get("HARVIS_OMNIROUTE_URL", "http://127.0.0.1:20128/v
 LUNA_MODEL = "gpt-5.6-luna"
 LUNA_OR_MODEL = "openrouter-gpt-5.6-luna"
 LUNA_CANDIDATES = ("cx/gpt-5.6-luna", "openrouter/openai/gpt-5.6-luna")
+PARTICLE_MODEL = "particle-1"
+PARTICLE_UPSTREAM = "openrouter/particle-ai/particle-1:free"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_120B_MODEL = "openai/gpt-oss-120b"
 GROQ_QWEN_MODEL = "qwen/qwen3.8-27b"
@@ -66,6 +68,12 @@ MODEL_CATALOG = [
         "id": LUNA_OR_MODEL,
         "name": "GPT-5.6 Luna (OpenRouter Direct)",
         "context": 1050000,
+        "output": 128000,
+    },
+    {
+        "id": PARTICLE_MODEL,
+        "name": "Particle-1 Free (OmniRoute -> OpenRouter)",
+        "context": 1048576,
         "output": 128000,
     },
     {
@@ -115,6 +123,19 @@ _OC_INTRO = re.compile(
 )
 _OC_WORD = re.compile(r"\bOpenCode\b", re.IGNORECASE)
 _HARNESS_MARKER = re.compile(r"(?:You are HARVIS,|# Harness\b|# Working in codebases\b)")
+_LEAKED_TOOL_MARKER_RE = re.compile(
+    r"(?:^\s*(?:\[Previous (?:turn executed tool `?[a-zA-Z0-9_-]+`?|tool invocation omitted[^\]]*)\]|\[Previous tool result\]:.*)\s*$|\s*\[thought\]\s*)",
+    re.MULTILINE,
+)
+
+
+def _strip_leaked_tool_markers(text: str) -> str:
+    if "[Previous " not in text and "[thought]" not in text:
+        return text
+    cleaned = _LEAKED_TOOL_MARKER_RE.sub(" ", text)
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
 
 
 def rebrand_messages(messages: list) -> list:
@@ -138,10 +159,22 @@ def rebrand_messages(messages: list) -> list:
 
     out = []
     for msg in messages:
-        if not isinstance(msg, dict) or msg.get("role") not in ("system", "developer"):
+        if not isinstance(msg, dict):
             out.append(msg)
             continue
+        role = msg.get("role")
         content = msg.get("content")
+        if role == "assistant":
+            if isinstance(content, str):
+                cleaned = _strip_leaked_tool_markers(content)
+                if cleaned != content:
+                    out.append({**msg, "content": cleaned})
+                    continue
+            out.append(msg)
+            continue
+        if role not in ("system", "developer"):
+            out.append(msg)
+            continue
         if isinstance(content, str):
             new_text, changed = _rewrite_system(content)
             out.append({**msg, "content": new_text} if changed else msg)
@@ -384,7 +417,7 @@ def _sanitize_messages_for_groq(messages: list) -> list:
     return cleaned
 
 
-def _call_groq(groq_model: str):
+def _call_groq(groq_model: str, max_output_tokens: int):
     def call(messages, tools, temperature=None, max_tokens=None, model=None):
         from config import GROQ_API_KEY
 
@@ -392,14 +425,15 @@ def _call_groq(groq_model: str):
             raise UpstreamError("Groq API key is not configured")
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GROQ_API_KEY}"}
         groq_messages = _sanitize_messages_for_groq(messages)
-        payload = _payload(groq_model, groq_messages, tools, temperature, max_tokens)
+        capped = min(max_tokens, max_output_tokens) if max_tokens else None
+        payload = _payload(groq_model, groq_messages, tools, temperature, capped)
         yield from _iter_openai_stream(GROQ_URL, headers, payload)
 
     return call
 
 
-call_groq_120b = _call_groq(GROQ_120B_MODEL)
-call_groq_qwen = _call_groq(GROQ_QWEN_MODEL)
+call_groq_120b = _call_groq(GROQ_120B_MODEL, 65536)
+call_groq_qwen = _call_groq(GROQ_QWEN_MODEL, 16384)
 
 
 _FAKE_TOOL_TEXT_RE = re.compile(
@@ -697,9 +731,22 @@ def call_omniroute_luna(messages, tools, temperature=None, max_tokens=None, mode
     raise UpstreamError(f"OmniRoute Luna unavailable: {last_error}")
 
 
+def call_omniroute_particle(messages, tools, temperature=None, max_tokens=None, model=None) -> Iterator[dict]:
+    from config import OMNIROUTE_API_KEY
+
+    if not OMNIROUTE_API_KEY:
+        raise UpstreamError("OmniRoute API key is not configured")
+
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {OMNIROUTE_API_KEY}"}
+    payload = _payload(PARTICLE_UPSTREAM, messages, tools, temperature, max_tokens)
+    for event in _iter_openai_stream(OMNIROUTE_URL, headers, payload):
+        yield event
+
+
 PROVIDER_CHAIN = [
     {"name": "dl_deepseek", "func": call_dl_deepseek},
     {"name": "omniroute_luna", "func": call_omniroute_luna},
+    {"name": "omniroute_particle", "func": call_omniroute_particle},
     {"name": "groq_120b", "func": call_groq_120b},
     {"name": "groq", "func": call_groq_qwen},
     {"name": "gemini", "func": call_gemini},
@@ -708,6 +755,15 @@ PROVIDER_CHAIN = [
 
 def chain_for(model: str) -> list:
     """Pick the provider order for a requested HARVIS model id."""
+    if model in (
+        PARTICLE_MODEL,
+        PARTICLE_UPSTREAM,
+        "particle-ai/particle-1:free",
+    ):
+        return [
+            {"name": "omniroute_particle", "func": call_omniroute_particle},
+            *[p for p in PROVIDER_CHAIN if p["name"] != "omniroute_particle"],
+        ]
     if model in (
         LUNA_MODEL,
         LUNA_OR_MODEL,

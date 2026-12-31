@@ -177,11 +177,12 @@ export function extractToolAttachments(state: unknown): AttachmentRecord[] {
     out.push(rec)
   }
 
-  const content = toolDisplayContent(state as SessionMessage["type"] extends never ? never : any)
+  const content = toolDisplayContent(state as Parameters<typeof toolDisplayContent>[0])
   const rawText = content
-    .flatMap((item: { type?: string; text?: string; name?: string; uri?: string }) =>
-      item.type === "text" ? [item.text ?? ""] : [item.name ?? item.uri ?? ""],
-    )
+    .flatMap((item) => {
+      const rec = item as { type?: string; text?: string | null; name?: string | null; uri?: string | null }
+      return rec.type === "text" ? [rec.text ?? ""] : [rec.name ?? rec.uri ?? ""]
+    })
     .join("\n")
   for (const att of parseAllAttachments(rawText)) {
     add(att)

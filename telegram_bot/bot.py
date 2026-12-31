@@ -2471,6 +2471,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 # ─── Entry Point ──────────────────────────────────────────────────────────────
 
 def main():
+    from db.store import init_db
+    init_db()
+
     token = TELEGRAM_BOT_TOKEN or os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         print("\n❌ Error: TELEGRAM_BOT_TOKEN is not set in config.py or environment.")

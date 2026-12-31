@@ -665,3 +665,18 @@ def test_call_omniroute_luna_fails_over_from_cx_to_openrouter(monkeypatch):
     assert bridge.chain_for("gpt-5.6-luna")[0]["name"] == "omniroute_luna"
     assert bridge.chain_for("openrouter-gpt-5.6-luna")[0]["name"] == "omniroute_luna"
     assert bridge.chain_for("harvis-auto")[0]["name"] == "omniroute_luna"
+
+
+def test_rebrand_messages_strips_leaked_tool_markers():
+    msgs = [
+        {"role": "assistant", "content": "[Previous turn executed tool execute]"},
+        {
+            "role": "assistant",
+            "content": "Here you go.\n[Previous turn executed tool `shell`]\n[Previous tool invocation omitted — use native function calling]\nDone.",
+        },
+        {"role": "user", "content": "hi"},
+    ]
+    out = bridge.rebrand_messages(msgs)
+    assert out[0]["content"] == ""
+    assert out[1]["content"] == "Here you go.\n\nDone."
+    assert out[2]["content"] == "hi"
