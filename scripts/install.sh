@@ -129,8 +129,28 @@ fi
 
 TH_KEY="$(get_env_val TOKENHARBOR_API_KEY)"
 
-# 5. Write ~/.harvis/opencode.json with exact REPO_ROOT for harvis-tools MCP
-python3 - "$REPO_ROOT" "$CONFIG_FILE" "$TH_KEY" <<'PY'
+# 5. Write ~/.harvis/tui/persona.md (personalized with HARVIS_USER_NAME) & ~/.harvis/opencode.json
+USER_NAME_VAL="$(get_env_val HARVIS_USER_NAME)"
+USER_NAME_VAL="${USER_NAME_VAL:-User}"
+(cd "$REPO_ROOT" && "$REPO_ROOT/.venv/bin/python" - "$TUI_DIR/persona.md" "$USER_NAME_VAL" <<'PY'
+import sys
+from pathlib import Path
+import config
+from brain.prompts import TUI_PERSONA
+
+out = Path(sys.argv[1])
+name = sys.argv[2].strip() or "User"
+text = TUI_PERSONA
+for old in (config.USER_NAME, "Harold"):
+    if old and old != name:
+        text = text.replace(old, name).replace(old.upper(), name.upper())
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(text.strip() + "\n", encoding="utf-8")
+print(f"Wrote {out} (user: {name})")
+PY
+)
+
+python3 - "$REPO_ROOT" "$CONFIG_FILE" "$TH_KEY" "$TUI_DIR/persona.md" <<'PY'
 import json
 import os
 import sys
@@ -139,6 +159,7 @@ from pathlib import Path
 repo = Path(sys.argv[1]).resolve()
 cfg_path = Path(sys.argv[2])
 th_key = sys.argv[3].strip()
+persona_path = str(Path(sys.argv[4]).resolve())
 
 if cfg_path.exists():
     try:
@@ -151,6 +172,9 @@ else:
 cfg.setdefault("$schema", "https://opencode.ai/config.json")
 cfg.setdefault("model", "opencode/deepseek-v4.1-flash-free")
 cfg.setdefault("theme", "harvis")
+instructions = cfg.setdefault("instructions", [])
+if persona_path not in instructions:
+    instructions.append(persona_path)
 
 providers = cfg.setdefault("provider", {})
 providers["harvis"] = {

@@ -136,13 +136,28 @@ exec bash -c 'while true; harvis; sleep 1; done'
 """
 
 
-def _write_opencode_config(th_key: str):
+def _write_opencode_config(th_key: str, user_name: str = ""):
     HARVIS_HOME.mkdir(parents=True, exist_ok=True)
     TUI_DIR.mkdir(parents=True, exist_ok=True)
     svc = TUI_DIR / "service.json"
     if not svc.exists():
         svc.write_text('{ "port": 18791 }\n')
         svc.chmod(0o600)
+
+    # Generate personalized persona.md so every TUI model immediately knows the user's name
+    persona_path = TUI_DIR / "persona.md"
+    try:
+        name = (user_name or "").strip() or os.environ.get("HARVIS_USER_NAME") or "User"
+        sys.path.insert(0, str(ROOT))
+        import config as _cfg
+        import brain.prompts as _prompts
+        text = _prompts.TUI_PERSONA
+        for old in (_cfg.USER_NAME, "Harold"):
+            if old and old != name:
+                text = text.replace(old, name).replace(old.upper(), name.upper())
+        persona_path.write_text(text.strip() + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
     cfg = {}
     if CONFIG_FILE.exists():
@@ -154,6 +169,10 @@ def _write_opencode_config(th_key: str):
     cfg.setdefault("$schema", "https://opencode.ai/config.json")
     cfg.setdefault("model", "opencode/deepseek-v4.1-flash-free")
     cfg.setdefault("theme", "harvis")
+    if persona_path.exists():
+        instructions = cfg.setdefault("instructions", [])
+        if str(persona_path) not in instructions:
+            instructions.append(str(persona_path))
 
     providers = cfg.setdefault("provider", {})
     providers["harvis"] = {
@@ -556,7 +575,10 @@ class Installer(App):
             log.write(f"[dry-run] write {LOCAL_BIN / 'harvis'}, {CONFIG_FILE}, systemd units (desktop={'desktop_kitty' in picked})")
         else:
             try:
-                _write_opencode_config(values.get("TOKENHARBOR_API_KEY", ""))
+                _write_opencode_config(
+                    values.get("TOKENHARBOR_API_KEY", ""),
+                    values.get("HARVIS_USER_NAME", ""),
+                )
                 _write_desktop_and_services("desktop_kitty" in picked)
                 log.write(f"wrote {CONFIG_FILE} (MCP cwd: {ROOT})")
                 log.write(f"wrote {LOCAL_BIN / 'harvis'}")
