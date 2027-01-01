@@ -1366,6 +1366,7 @@ def _pair_page_ok(desktop_url: str, companion_url: str, opencode_code: str, comp
 <a class="btn" id="openIntent" href="{esc_intent}">Open HARVIS App</a>
 <a class="btn alt" id="openDeep" href="{esc_deep}">Open via harvis:// link</a>
 <div class="hint" id="browserHint">If the button does not open the app, use your browser menu (<b>&#8942; &rarr; Open in browser</b>) and try again.</div>
+<div class="hint">Using a cloned Telegram (Dual apps)? It cannot open HARVIS. Tap <b>Copy pairing link</b> below, then <b>Paste link</b> in HARVIS.</div>
 <div class="hint" id="tgHint" style="display:none">Telegram's in-app browser blocks app links. Tap <b>&#8942; &rarr; Open in browser</b>, or tap <b>Copy pairing link</b> below, open HARVIS, and tap <b>Paste link</b> on the pairing screen.</div>
 <div class="row">Desktop: <code>{esc_url}</code><button class="copy-btn" onclick="cp({json.dumps(desktop_url)}, this)">Copy</button></div>
 <div class="row">OpenCode code: <code>{esc_oc}</code><button class="copy-btn" onclick="cp({json.dumps(opencode_code)}, this)">Copy</button></div>
