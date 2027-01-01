@@ -31,7 +31,7 @@ from brain.providers import (
     call_pollinations_sol,
 )
 from brain.modes import get_fallback_chain, get_engine
-from config import GROQ_API_KEY
+from config import GROQ_API_KEY, USER_NAME
 import requests
 
 # Provider chain (OmniRoute GPT-5.6 Luna -> DL DeepSeek V4.1 Flash -> Groq 120B / Qwen -> Fallbacks)
@@ -170,7 +170,7 @@ def classify_intent(prompt: str) -> str:
 
 
 GENERIC_GREETINGS_PATTERN = re.compile(
-    r"^(Harold,\s*I['']?m\s*your\s*local\s*assistant\s*HARVIS\.?\s*How\s*can\s*I\s*help\s*you\s*today\??\s*|Hello\s*Harold!??\s*|Hi\s*Harold!??\s*)",
+    rf"^({re.escape(USER_NAME)},\s*I['']?m\s*your\s*local\s*assistant\s*HARVIS\.?\s*How\s*can\s*I\s*help\s*you\s*today\??\s*|Hello\s*{re.escape(USER_NAME)}!??\s*|Hi\s*{re.escape(USER_NAME)}!??\s*)",
     re.IGNORECASE
 )
 

@@ -64,6 +64,7 @@ EXPLORE_TARGETS = [
     os.path.expanduser("~/Music"),
     os.path.expanduser("~/Desktop"),
     os.path.expanduser("~/HARVIS"),
+    os.path.expanduser("~/Harvis"),
     os.path.expanduser("~/.config/systemd/user"),
     "/var/log",
 ]

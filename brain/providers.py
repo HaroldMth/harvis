@@ -4,6 +4,7 @@ import re
 import requests
 import logging
 from config import (
+    USER_NAME,
     GEMINI_API_KEY,
     POLLINATIONS_API_KEY,
     GROQ_API_KEY,
@@ -1342,7 +1343,7 @@ def call_omegatech_secret(history, system_prompt=None, stream_callback=None, ena
             c_text = str(c or "")
         
         if r == "user":
-            history_lines.append(f"User (Harold): {c_text}")
+            history_lines.append(f"User ({USER_NAME}): {c_text}")
         elif r == "assistant":
             # If assistant issued a tool call, show it concisely
             if '"tool_name"' in c_text:
@@ -1427,7 +1428,7 @@ def call_omegatech(history, system_prompt=None, stream_callback=None, enable_too
     if enable_tools:
         history_lines.append(
             "[TOOL EXECUTION INSTRUCTIONS]\n"
-            "To execute a tool on Harold's Linux system, format your tool call in XML syntax:\n"
+            f"To execute a tool on {personalize('Harold')}'s Linux system, format your tool call in XML syntax:\n"
             "<tool_call><function=TOOL_NAME><parameter=ARG_NAME>ARG_VALUE</parameter></function></tool_call>\n"
             "Do not narrate tool calls. Only invoke when necessary."
         )
@@ -1441,7 +1442,7 @@ def call_omegatech(history, system_prompt=None, stream_callback=None, enable_too
             c_text = str(c or "")
 
         if r == "user":
-            history_lines.append(f"Harold: {c_text}")
+            history_lines.append(f"{USER_NAME}: {c_text}")
         elif r == "assistant":
             if '"tool_name"' in c_text:
                 try:

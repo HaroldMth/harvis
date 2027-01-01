@@ -9,6 +9,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_FILE="$REPO_ROOT/tui/patches/rebrand-harvis.patch"
+FIX_PATCH="$REPO_ROOT/tui/patches/harvis-runtime-fixes.patch"
 SRC_DIR="${HARVIS_TUI_SRC:-$HOME/.harvis/src/opencode}"
 CACHE_CLONE="${HARVIS_TUI_CLONE:-/tmp/opencode-src}"
 UPSTREAM="${HARVIS_TUI_UPSTREAM:-https://github.com/anomalyco/opencode.git}"
@@ -65,6 +66,18 @@ fi
 log "installing attachment cards"
 "${HARVIS_PYTHON:-python3}" "$REPO_ROOT/tui/patches/apply-attachment-cards.py" "$SRC_DIR"
 
+# ── 2c. Apply HARVIS runtime fixes (PTY errors, upstream errors, reload/update) ─
+if [ -f "$FIX_PATCH" ]; then
+  if git apply --reverse --check "$FIX_PATCH" 2>/dev/null; then
+    log "runtime fixes already applied"
+  elif git apply --check "$FIX_PATCH" 2>/dev/null; then
+    log "applying runtime fixes"
+    git apply "$FIX_PATCH"
+  else
+    die "runtime fixes patch does not apply. Run: bash tui/build.sh --clean"
+  fi
+fi
+
 # ── 3. Install dependencies and compile ──────────────────────────────────────
 export PATH="$(dirname "$BUN_BIN"):$PATH"
 log "bun install"
@@ -98,6 +111,31 @@ export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-\$HOME/.harvis/opencode.json}"
 export OPENCODE_CONFIG_DIR="\${OPENCODE_CONFIG_DIR:-\$HOME/.harvis/tui}"
 export HARVIS_BRIDGE_URL="\${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
 export HARVIS_WORKSPACE_URL="\${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
+if [ -z "\${HARVIS_REPO:-}" ]; then
+  for _cand in "\$HOME/HARVIS" "\$HOME/Harvis"; do
+    if [ -f "\$_cand/scripts/sync-env.py" ]; then HARVIS_REPO="\$_cand"; break; fi
+  done
+  if [ -z "\${HARVIS_REPO:-}" ] && [ -f "$REPO_ROOT/scripts/sync-env.py" ]; then
+    HARVIS_REPO="$REPO_ROOT"
+  fi
+  unset _cand
+fi
+export HARVIS_REPO="\${HARVIS_REPO:-\$HOME/Harvis}"
+if [ "\${1:-}" = "update" ]; then
+  shift
+  if [ -x "\$HARVIS_REPO/.venv/bin/python" ] && [ -f "\$HARVIS_REPO/scripts/update.py" ]; then
+    exec "\$HARVIS_REPO/.venv/bin/python" "\$HARVIS_REPO/scripts/update.py" "\$@"
+  fi
+  exec python3 "\$HARVIS_REPO/scripts/update.py" "\$@"
+fi
+if [ -x "\$HARVIS_REPO/.venv/bin/python" ] && [ -f "\$HARVIS_REPO/scripts/sync-env.py" ]; then
+  "\$HARVIS_REPO/.venv/bin/python" "\$HARVIS_REPO/scripts/sync-env.py" >/dev/null 2>&1 || true
+fi
+if [ -z "\${TOKENHARBOR_API_KEY:-}" ] && [ -f "\$HOME/.tokens" ]; then
+  _th_key="\$(grep -m1 '^TOKENHARBOR_API_KEY=' "\$HOME/.tokens" 2>/dev/null | cut -d= -f2-)"
+  [ -n "\$_th_key" ] && export TOKENHARBOR_API_KEY="\$_th_key"
+  unset _th_key
+fi
 exec "\$HOME/.harvis/bin/$BIN_NAME" "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/harvis"

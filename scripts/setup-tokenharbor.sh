@@ -4,7 +4,7 @@ set -euo pipefail
 # Sets up Token Harbor (free DeepSeek V4.1 Flash / MiMo V2.6 Flash) for:
 #   - TUI & Mobile (~/.harvis/opencode.json)
 #   - Telegram & Bridge (config.py, brain/providers.py, brain/router.py, .env)
-# Also fixes hardcoded /home/harold paths in ~/.local/bin/harvis and ~/Harvis vs ~/HARVIS mismatch.
+# Also fixes old hardcoded home paths in ~/.local/bin/harvis and ~/Harvis vs ~/HARVIS mismatch.
 
 REPO=""
 for d in "$HOME/Harvis" "$HOME/HARVIS"; do
@@ -20,9 +20,9 @@ read -rsp "Paste your Token Harbor API key (thk_live_...): " TH_KEY
 echo
 [ -n "$TH_KEY" ] || { echo "No key entered."; exit 1; }
 
-# 1. Fix launcher path if it still points to /home/harold
+# 1. Fix launcher path if it still points to an old home directory
 if [ -f "$HOME/.local/bin/harvis" ]; then
-  sed -i 's|/home/harold|$HOME|g' "$HOME/.local/bin/harvis"
+  sed -i -e 's|/home/[^/]*/HARVIS|$HOME/HARVIS|g' -e 's|/home/[^/]*/Harvis|$HOME/Harvis|g' "$HOME/.local/bin/harvis"
 fi
 
 # 2. Save key in .env (for Telegram & bridge)

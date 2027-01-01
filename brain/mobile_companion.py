@@ -1344,7 +1344,9 @@ def _pair_page_ok(desktop_url: str, companion_url: str, opencode_code: str, comp
     query = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in q.items())
     deep = f"harvis://pair?{query}"
     intent = (
-        "intent://pair?" + query + "#Intent;scheme=harvis;package=com.example.harvis_mobile;end"
+        "intent://pair?"
+        + query
+        + "#Intent;scheme=harvis;package=com.example.harvis_mobile;end"
     )
     esc_deep = html_escape(deep, quote=True)
     esc_intent = html_escape(intent, quote=True)
@@ -1353,18 +1355,47 @@ def _pair_page_ok(desktop_url: str, companion_url: str, opencode_code: str, comp
     esc_url = html_escape(desktop_url)
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HARVIS pairing</title><style>{_PAIR_PAGE_CSS}</style></head><body>
+<title>HARVIS pairing</title><style>{_PAIR_PAGE_CSS}
+.copy-btn{{background:#212836;color:#e6edf3;border:1px solid #303a4f;border-radius:8px;padding:6px 10px;font-size:12px;margin-left:8px;cursor:pointer}}
+.hint{{font-size:12px;color:#8b98a9;margin:10px 0 14px;line-height:1.4}}
+.steps{{text-align:left;font-size:12.5px;color:#9aa7b8;line-height:1.5;margin:10px 0 14px}}
+</style></head><body>
 <div class="card">
 <h1>Open HARVIS Mobile</h1>
-<p>Pairing credentials are ready. Tap the button below to open HARVIS and connect.</p>
-<a class="btn" href="{esc_deep}">Open HARVIS</a>
-<a class="btn alt" href="{esc_intent}">Open via Android Intent</a>
-<div class="row">OpenCode code: <code>{esc_oc}</code></div>
-<div class="row">Companion code: <code>{esc_comp}</code></div>
-<div class="row">Desktop: <code>{esc_url}</code></div>
+<p>Pairing credentials are ready. Open HARVIS to connect.</p>
+<a class="btn" id="openIntent" href="{esc_intent}">Open HARVIS App</a>
+<a class="btn alt" id="openDeep" href="{esc_deep}">Open via harvis:// link</a>
+<div class="hint" id="browserHint">If the button does not open the app, use your browser menu (<b>&#8942; &rarr; Open in browser</b>) and try again.</div>
+<div class="hint" id="tgHint" style="display:none">Telegram's in-app browser blocks app links. Tap <b>&#8942; &rarr; Open in browser</b>, or tap <b>Copy pairing link</b> below, open HARVIS, and tap <b>Paste link</b> on the pairing screen.</div>
+<div class="row">Desktop: <code>{esc_url}</code><button class="copy-btn" onclick="cp({json.dumps(desktop_url)}, this)">Copy</button></div>
+<div class="row">OpenCode code: <code>{esc_oc}</code><button class="copy-btn" onclick="cp({json.dumps(opencode_code)}, this)">Copy</button></div>
+<div class="row">Companion URL: <code>{html_escape(companion_url)}</code><button class="copy-btn" onclick="cp({json.dumps(companion_url)}, this)">Copy</button></div>
+<div class="row">Companion code: <code>{esc_comp}</code><button class="copy-btn" onclick="cp({json.dumps(companion_code)}, this)">Copy</button></div>
+<div class="row"><button class="copy-btn" style="width:100%;margin:6px 0 0;padding:10px" onclick="cp({json.dumps(deep)}, this)">Copy pairing link</button></div>
 </div>
 <script>
-setTimeout(function(){{ window.location.assign({json.dumps(deep)}); }}, 180);
+function cp(text, btn) {{
+  var done = function() {{ var old = btn.textContent; btn.textContent = "Copied"; setTimeout(function() {{ btn.textContent = old; }}, 1400); }};
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(text).then(done, function() {{ fallbackCopy(text); done(); }});
+  }} else {{ fallbackCopy(text); done(); }}
+}}
+function fallbackCopy(text) {{
+  var ta = document.createElement("textarea");
+  ta.value = text; document.body.appendChild(ta); ta.select();
+  try {{ document.execCommand("copy"); }} catch (e) {{}}
+  document.body.removeChild(ta);
+}}
+(function() {{
+  var ua = (navigator.userAgent || "").toLowerCase();
+  var inApp = ua.indexOf("telegram") >= 0 || (ua.indexOf("android") >= 0 && ua.indexOf("; wv") >= 0);
+  if (inApp) {{
+    var tg = document.getElementById("tgHint");
+    if (tg) tg.style.display = "block";
+    var bh = document.getElementById("browserHint");
+    if (bh) bh.style.display = "none";
+  }}
+}})();
 </script>
 </body></html>"""
 

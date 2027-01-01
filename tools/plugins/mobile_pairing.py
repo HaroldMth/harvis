@@ -24,7 +24,7 @@ PLUGIN_SCHEMA = {
     "name": "mobile_pairing",
     "description": (
         "Generate fresh HARVIS Mobile pairing credentials and a scannable pairing QR image. "
-        "Use this whenever Harold asks for a pairing QR, an OpenCode pairing code, a companion code, "
+        "Use this whenever the user asks for a pairing QR, an OpenCode pairing code, a companion code, "
         "or says HARVIS Mobile cannot reach the desktop. It creates both codes, sets adb reverse "
         "for connected phones with the app, and writes the QR image. No arguments are needed."
     ),
@@ -251,9 +251,11 @@ def _adb_reverse() -> list[str]:
     return notes
 
 
-def _make_qr(server_url: str, code: str) -> tuple[Path | None, str]:
+def _make_qr(server_url: str, code: str, companion_url: str = "", companion_code: str = "") -> tuple[Path | None, str]:
     qr_path = Path(__file__).resolve().parents[2] / QR_FILENAME
     payload = f"harvis://pair?url={quote(server_url, safe='')}&code={quote(code, safe='')}"
+    if companion_url and companion_code:
+        payload += f"&companion={quote(companion_url, safe='')}&ccode={quote(companion_code, safe='')}"
     qrencode = shutil.which("qrencode")
     if not qrencode:
         return None, "qrencode not installed"
@@ -299,25 +301,23 @@ def handler(args) -> dict:
     pair_base = server_url.rsplit(":", 1)[0]
     link_token, link_ttl, link_err = (None, 0, "no companion url")
     pair_link = ""
-    if use_lan or use_tailscale:
+    if companion_url:
         link_token, link_ttl, link_err = _pair_link(server_url, companion_url)
         if link_token:
-            pair_link = f"http://{companion_url.split('://', 1)[-1]}/pair/{link_token}"
-            # companion_url already carries host:port -> keep it verbatim
             pair_link = f"{companion_url.rstrip('/')}/pair/{link_token}"
 
     button_note = ""
     if pair_link:
         button_note = _tg_send_button(
             "<b>HARVIS Mobile pairing</b>\nTap the button to pair this phone in one step.",
-            "🔗 Click to pair",
+            "Click to pair",
             pair_link,
         )
 
     qr_path = None
     qr_err = ""
     if oc_code:
-        qr_path, qr_err = _make_qr(server_url, oc_code)
+        qr_path, qr_err = _make_qr(server_url, oc_code, companion_url, comp_code or "")
 
     lines = ["HARVIS Mobile pairing"]
     if oc_code:

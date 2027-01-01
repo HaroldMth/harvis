@@ -3,17 +3,19 @@ set -euo pipefail
 
 # One-command portable installer for HARVIS (Linux x64)
 # Handles:
-#   - Auto-detecting repo path (works whether cloned as ~/HARVIS, ~/Harvis, or anywhere else)
+#   - Auto-detecting repo path (~/HARVIS, ~/Harvis, or anywhere else)
 #   - Python venv + requirements + SQLite init_db()
 #   - Prebuilt harvis-tui binary + portable $HOME wrapper (no bun/Node/Flutter required)
-#   - ~/.harvis/opencode.json with exact MCP path + optional Token Harbor Free (only free models)
-#   - Optional interactive .env setup (HARVIS_USER_NAME, Telegram, Token Harbor)
-#   - Dedicated Kitty desktop window + icon + .desktop launcher
-#   - All 5 systemd --user services (bridge, telegram, companion, zero-dep Python LAN relay, window)
+#   - ~/.harvis/opencode.json with exact MCP path + Token Harbor Free / optional OpenRouter
+#   - Optional interactive .env setup (HARVIS_USER_NAME, Telegram, Token Harbor, OpenRouter)
+#   - Dedicated Kitty desktop window + icon + .desktop launcher (opt-in)
+#   - systemd --user services (bridge, telegram, companion, zero-dep Python LAN relay)
+#   - 24/7 background services opt-in (with loginctl enable-linger)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-RELEASE_TAG="${HARVIS_RELEASE_TAG:-v1.0.3}"
+VERSION_VALUE="$(cat "$REPO_ROOT/VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+RELEASE_TAG="${HARVIS_RELEASE_TAG:-v${VERSION_VALUE:-1.0.3}}"
 RELEASE_BASE="https://github.com/HaroldMth/harvis/releases/download/$RELEASE_TAG"
 
 INSTALL_BIN="$HOME/.harvis/bin"
@@ -46,7 +48,11 @@ if [ ! -x "$INSTALL_BIN/harvis-tui" ]; then
   trap 'rm -rf "$TMP_DIR"' EXIT
   curl -fL "$RELEASE_BASE/harvis-tui-linux-x64.tar.gz" -o "$TMP_DIR/harvis-tui.tar.gz"
   tar -xzf "$TMP_DIR/harvis-tui.tar.gz" -C "$TMP_DIR"
-  cp "$TMP_DIR/harvis-tui-linux-x64/harvis-tui" "$INSTALL_BIN/harvis-tui"
+  SRC_BIN="$TMP_DIR/harvis-tui-linux-x64/harvis-tui"
+  if [ ! -f "$SRC_BIN" ]; then
+    SRC_BIN="$(find "$TMP_DIR" -type f -name harvis-tui | head -n 1)"
+  fi
+  cp "$SRC_BIN" "$INSTALL_BIN/harvis-tui"
   chmod +x "$INSTALL_BIN/harvis-tui"
 fi
 
@@ -54,14 +60,30 @@ if [ ! -f "$HOME/.harvis/harvis-icon.png" ]; then
   curl -fsSL "$RELEASE_BASE/harvis-icon.png" -o "$HOME/.harvis/harvis-icon.png" || warn "Could not download harvis-icon.png (optional)"
 fi
 
-# 3. Portable launcher (~/.local/bin/harvis) — syncs .env on every launch & never hardcodes /home/harold
+# 3. Portable launcher (~/.local/bin/harvis) — finds repo at runtime, syncs .env on launch, supports `harvis update`
 cat > "$LOCAL_BIN/harvis" <<EOF
 #!/usr/bin/env bash
 export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-\$HOME/.harvis/opencode.json}"
 export OPENCODE_CONFIG_DIR="\${OPENCODE_CONFIG_DIR:-\$HOME/.harvis/tui}"
 export HARVIS_BRIDGE_URL="\${HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}"
 export HARVIS_WORKSPACE_URL="\${HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}"
-export HARVIS_REPO="\${HARVIS_REPO:-$REPO_ROOT}"
+if [ -z "\${HARVIS_REPO:-}" ]; then
+  for _cand in "\$HOME/HARVIS" "\$HOME/Harvis"; do
+    if [ -f "\$_cand/scripts/sync-env.py" ]; then HARVIS_REPO="\$_cand"; break; fi
+  done
+  if [ -z "\${HARVIS_REPO:-}" ] && [ -f "$REPO_ROOT/scripts/sync-env.py" ]; then
+    HARVIS_REPO="$REPO_ROOT"
+  fi
+  unset _cand
+fi
+export HARVIS_REPO="\${HARVIS_REPO:-\$HOME/Harvis}"
+if [ "\${1:-}" = "update" ]; then
+  shift
+  if [ -x "\$HARVIS_REPO/.venv/bin/python" ] && [ -f "\$HARVIS_REPO/scripts/update.py" ]; then
+    exec "\$HARVIS_REPO/.venv/bin/python" "\$HARVIS_REPO/scripts/update.py" "\$@"
+  fi
+  exec python3 "\$HARVIS_REPO/scripts/update.py" "\$@"
+fi
 if [ -x "\$HARVIS_REPO/.venv/bin/python" ] && [ -f "\$HARVIS_REPO/scripts/sync-env.py" ]; then
   "\$HARVIS_REPO/.venv/bin/python" "\$HARVIS_REPO/scripts/sync-env.py" >/dev/null 2>&1 || true
 fi
@@ -82,7 +104,9 @@ fi
 
 # 4. Seed full .env from .env.example (only copy when missing so existing values are kept)
 ENV_FILE="$REPO_ROOT/.env"
+FRESH_ENV=0
 if [ ! -f "$ENV_FILE" ]; then
+  FRESH_ENV=1
   if [ -f "$REPO_ROOT/.env.example" ]; then
     cp "$REPO_ROOT/.env.example" "$ENV_FILE"
   else
@@ -94,9 +118,13 @@ chmod 600 "$ENV_FILE"
 set_env_if_missing() {
   local key="$1"
   local val="$2"
-  [ -n "$val" ] || return 0
+  if [ -z "$val" ]; then
+    return 0
+  fi
   if grep -q "^${key}=" "$ENV_FILE"; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "$ENV_FILE"
+    local esc
+    esc="$(printf '%s' "$val" | sed 's/[\\&|]/\\&/g')"
+    sed -i "s|^${key}=.*|${key}=${esc}|" "$ENV_FILE"
   else
     echo "${key}=${val}" >> "$ENV_FILE"
   fi
@@ -107,7 +135,9 @@ get_env_val() {
 }
 
 if [ -t 0 ]; then
-  if [ -z "$(get_env_val HARVIS_USER_NAME)" ]; then
+  CURRENT_NAME="$(get_env_val HARVIS_USER_NAME)"
+  # .env.example seeds HARVIS_USER_NAME=User. Treat empty and "User" as unset so fresh installs always ask.
+  if [ "$FRESH_ENV" = "1" ] || [ -z "$CURRENT_NAME" ] || [ "$CURRENT_NAME" = "User" ]; then
     read -rp "What should HARVIS call you? [User]: " IN_NAME
     set_env_if_missing "HARVIS_USER_NAME" "${IN_NAME:-User}"
   fi
@@ -120,7 +150,7 @@ if [ -t 0 ]; then
     set_env_if_missing "TELEGRAM_ALLOWED_USERS" "$IN_TG_USERS"
   fi
   if [ -z "$(get_env_val TOKENHARBOR_API_KEY)" ]; then
-    read -rsp "Token Harbor API key (optional, for DeepSeek V4.1 Flash Free on Telegram — Enter to skip): " IN_TH_KEY
+    read -rsp "Token Harbor API key (optional, for DeepSeek V4.1 / MiMo Free — Enter to skip): " IN_TH_KEY
     echo
     if [ -n "$IN_TH_KEY" ]; then
       set_env_if_missing "TOKENHARBOR_API_KEY" "$IN_TH_KEY"
@@ -128,7 +158,7 @@ if [ -t 0 ]; then
     fi
   fi
   if [ -z "$(get_env_val OPENROUTER)" ]; then
-    read -rsp "OpenRouter API key (optional, for Particle-1 Free on Telegram — Enter to skip): " IN_OR_KEY
+    read -rsp "OpenRouter API key (optional, for Particle-1 Free — Enter to skip): " IN_OR_KEY
     echo
     if [ -n "$IN_OR_KEY" ]; then
       set_env_if_missing "OPENROUTER" "$IN_OR_KEY"
@@ -139,112 +169,9 @@ fi
 
 TH_KEY="$(get_env_val TOKENHARBOR_API_KEY)"
 
-# 5. Write ~/.harvis/tui/persona.md (personalized with HARVIS_USER_NAME) & ~/.harvis/opencode.json
-USER_NAME_VAL="$(get_env_val HARVIS_USER_NAME)"
-USER_NAME_VAL="${USER_NAME_VAL:-User}"
-(cd "$REPO_ROOT" && "$REPO_ROOT/.venv/bin/python" - "$TUI_DIR/persona.md" "$USER_NAME_VAL" <<'PY'
-import sys
-from pathlib import Path
-import config
-from brain.prompts import TUI_PERSONA
-
-out = Path(sys.argv[1])
-name = sys.argv[2].strip() or "User"
-text = TUI_PERSONA
-for old in (config.USER_NAME, "Harold"):
-    if old and old != name:
-        text = text.replace(old, name).replace(old.upper(), name.upper())
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text(text.strip() + "\n", encoding="utf-8")
-print(f"Wrote {out} (user: {name})")
-PY
-)
-
-python3 - "$REPO_ROOT" "$CONFIG_FILE" "$TH_KEY" "$TUI_DIR/persona.md" <<'PY'
-import json
-import os
-import sys
-from pathlib import Path
-
-repo = Path(sys.argv[1]).resolve()
-cfg_path = Path(sys.argv[2])
-th_key = sys.argv[3].strip()
-persona_path = str(Path(sys.argv[4]).resolve())
-
-if cfg_path.exists():
-    try:
-        cfg = json.loads(cfg_path.read_text())
-    except Exception:
-        cfg = {}
-else:
-    cfg = {}
-
-cfg.setdefault("$schema", "https://opencode.ai/config.json")
-cfg.setdefault("model", "opencode/deepseek-v4.1-flash-free")
-cfg.setdefault("theme", "harvis")
-instructions = cfg.setdefault("instructions", [])
-if persona_path not in instructions:
-    instructions.append(persona_path)
-
-providers = cfg.setdefault("provider", {})
-providers["harvis"] = {
-    "npm": "@ai-sdk/openai-compatible",
-    "name": "HARVIS Router",
-    "options": {
-        "baseURL": "http://127.0.0.1:18790/v1",
-        "apiKey": "harvis-local",
-    },
-    "models": {
-        "deepseek-v4.1-flash-1017": {
-            "name": "DeepSeek V4.1 Flash (HARVIS DL Pool)",
-            "limit": {"context": 1000000, "output": 65536},
-            "tool_call": True,
-        },
-        "harvis-auto": {
-            "name": "HARVIS Auto Router",
-            "limit": {"context": 128000, "output": 8192},
-            "tool_call": True,
-        },
-    },
-}
-
-# Use custom provider ID "tokenharbor-free" so OpenCode does NOT merge paid catalog models
-providers.pop("tokenharbor", None)
-if th_key:
-    providers["tokenharbor-free"] = {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "Token Harbor Free",
-        "options": {
-            "baseURL": "https://tokenharbor.ai/v1",
-            "apiKey": th_key,
-        },
-        "models": {
-            "deepseek-v4.1-flash:free": {
-                "name": "DeepSeek V4.1 Flash (Free)",
-                "limit": {"context": 1048576, "output": 131072},
-                "tool_call": True,
-            },
-            "mimo-v2.6-flash:free": {
-                "name": "MiMo V2.6 Flash (Free)",
-                "limit": {"context": 1048576, "output": 131072},
-                "tool_call": True,
-            },
-        },
-    }
-
-cfg.setdefault("mcp", {})["harvis-tools"] = {
-    "type": "local",
-    "command": [str(repo / ".venv/bin/python"), "-m", "brain.mcp_server"],
-    "cwd": str(repo),
-    "environment": {"PYTHONPATH": str(repo)},
-    "enabled": True,
-    "timeout": 120000,
-}
-
-cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
-os.chmod(cfg_path, 0o600)
-print(f"Wrote {cfg_path} (MCP cwd: {repo})")
-PY
+# 5. Generate persona.md + opencode.json through the shared sync script (same result everywhere)
+log "Writing persona and OpenCode config..."
+"$REPO_ROOT/.venv/bin/python" "$REPO_ROOT/scripts/sync-env.py"
 
 # 6. Dedicated Kitty desktop app (opt-in, polite prompt)
 INSTALL_DESKTOP_APP="n"
@@ -342,10 +269,10 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export PATH="\$HOME/.local/bin:\$PATH"
-exec "$KITTY_BIN" \
-  --class harvis-tui \
-  --title HARVIS \
-  --config "\$HOME/.harvis/kitty.conf" \
+exec "$KITTY_BIN" \\
+  --class harvis-tui \\
+  --title HARVIS \\
+  --config "\$HOME/.harvis/kitty.conf" \\
   --session "\$HOME/.harvis/kitty-session.conf"
 EOF
   chmod +x "$INSTALL_BIN/launch-harvis-window.sh"
@@ -456,15 +383,15 @@ RestartSec=2
 WantedBy=default.target
 EOF
 
-# 7. Always-on 24/7 background services (opt-in, polite prompt)
+# 8. Always-on 24/7 background services (opt-in, polite prompt)
 ENABLE_BACKGROUND_SERVICES="n"
 if [ -t 0 ]; then
   echo ""
   log "Always-On Background Services"
   echo "  Would you like HARVIS to run 24/7 in the background (auto-start on boot and"
   echo "  restart automatically if closed or crashed)?"
-  echo "    • Includes: Bridge daemon, Mobile Companion, LAN Relay (and Telegram bot if configured)"
-  echo "    • If you say 'n', nothing runs in the background — you can enable them later with:"
+  echo "    - Includes: Bridge daemon, Mobile Companion, LAN Relay (and Telegram bot if configured)"
+  echo "    - If you say 'n', nothing runs in the background — you can enable them later with:"
   echo "      systemctl --user enable --now harvis-bridge harvis-companion harvis-lan-relay harvis-telegram"
   read -rp "  Enable 24/7 background services? [y/N]: " ANS_BG
   case "${ANS_BG:-n}" in
@@ -489,8 +416,11 @@ fi
 echo ""
 log "Install complete!"
 echo "  - Run TUI:            harvis   (add ~/.local/bin to PATH if needed)"
+echo "  - Update:             harvis update"
 echo "  - Pair mobile:        $REPO_ROOT/.venv/bin/python -m brain.mobile_companion --pair-code"
 echo "  - Check services:     systemctl --user status harvis-bridge harvis-telegram harvis-companion harvis-lan-relay harvis-window --no-pager"
+echo "  - PATH hint:          export PATH=\"\$HOME/.local/bin:\$PATH\""
+echo "  - Firewall hint:      sudo ufw allow 18801/tcp && sudo ufw allow 18792/tcp"
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
   warn "UFW is active — allow mobile ports with:  sudo ufw allow 18801/tcp && sudo ufw allow 18792/tcp"
 fi

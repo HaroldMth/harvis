@@ -277,6 +277,7 @@ def test_ensure_tui_config_writes_provider_and_mcp(tmp_path, monkeypatch):
     config_file = tmp_path / "opencode.json"
     monkeypatch.setattr(bridge, "TUI_CONFIG_FILE", config_file)
     monkeypatch.setattr(bridge, "TUI_CONFIG_DIR", tmp_path)
+    monkeypatch.setenv("HARVIS_ROUTER_PROVIDER", "1")
 
     written = bridge.ensure_tui_config("http://127.0.0.1:18790/v1")
     on_disk = json.loads(config_file.read_text())
@@ -301,11 +302,18 @@ def test_ensure_tui_config_keeps_user_keys(tmp_path, monkeypatch):
     config_file = tmp_path / "opencode.json"
     monkeypatch.setattr(bridge, "TUI_CONFIG_FILE", config_file)
     monkeypatch.setattr(bridge, "TUI_CONFIG_DIR", tmp_path)
-    config_file.write_text(json.dumps({"model": "harvis/gpt-oss-120b", "custom": {"keep": True}}))
+    monkeypatch.delenv("HARVIS_ROUTER_PROVIDER", raising=False)
+    config_file.write_text(json.dumps({
+        "model": "harvis/gpt-oss-120b",
+        "custom": {"keep": True},
+        "provider": {"harvis": {}, "omniroute": {"name": "mine"}},
+    }))
 
     result = bridge.ensure_tui_config()
 
-    assert result["model"] == "harvis/gpt-oss-120b"
+    # the stale router and its default are dropped; other providers stay
+    assert "model" not in result
+    assert result["provider"] == {"omniroute": {"name": "mine"}}
     assert result["custom"] == {"keep": True}
     assert "harvis-tools" in result["mcp"]
 

@@ -311,7 +311,15 @@ def desktop_look(mode: str = "windows", max_chars: int = 4000) -> dict:
         return {"success": False, "error": f"Unknown mode '{mode}'. Valid modes are: windows | ui | ocr"}
 
 
-WCU_BIN = os.path.expanduser("~/HARVIS/.venv/bin/wayland-computer")
+def _wcu_bin() -> str:
+    for _name in ("HARVIS", "Harvis"):
+        _cand = os.path.expanduser(f"~/{_name}/.venv/bin/wayland-computer")
+        if os.path.exists(_cand):
+            return _cand
+    return os.path.expanduser(os.environ.get("HARVIS_REPO", "~/Harvis") + "/.venv/bin/wayland-computer")
+
+
+WCU_BIN = _wcu_bin()
 if not os.path.exists(WCU_BIN):
     WCU_BIN = shutil.which("wayland-computer") or "wayland-computer"
 

@@ -94,6 +94,12 @@ MODEL_CATALOG = [
         "context": 128000,
         "output": 8192,
     },
+    {
+        "id": "deepseek/deepseek-v4.1-flash:free",
+        "name": "DeepSeek V4.1 Flash Free (Token Harbor)",
+        "context": 1048576,
+        "output": 131072,
+    },
 ]
 
 
@@ -743,8 +749,38 @@ def call_omniroute_particle(messages, tools, temperature=None, max_tokens=None, 
         yield event
 
 
+def call_tokenharbor(messages, tools, temperature=None, max_tokens=None, model=None) -> Iterator[dict]:
+    from config import TOKENHARBOR_API_KEY, TOKENHARBOR_MODEL
+
+    key = (TOKENHARBOR_API_KEY or "").strip()
+    if not key:
+        raise UpstreamError("Token Harbor API key is not configured")
+    upstream_model = (TOKENHARBOR_MODEL or "deepseek-v4.1-flash:free").strip()
+    if model and (":" in model or "flash" in model) and model not in ("deepseek-v4.1-flash-1017",):
+        upstream_model = model
+    payload = _payload(upstream_model, messages, tools, temperature, max_tokens)
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+    yield from _iter_openai_stream("https://tokenharbor.ai/v1/chat/completions", headers, payload)
+
+
+def call_openrouter(messages, tools, temperature=None, max_tokens=None, model=None) -> Iterator[dict]:
+    from config import OPENROUTER_API_KEY, OPENROUTER_MODEL
+
+    key = (OPENROUTER_API_KEY or "").strip()
+    if not key:
+        raise UpstreamError("OpenRouter API key is not configured")
+    upstream_model = (OPENROUTER_MODEL or "particle-ai/particle-1:free").strip()
+    if model and ("/" in model and not model.startswith("harvis")):
+        upstream_model = model
+    payload = _payload(upstream_model, messages, tools, temperature, max_tokens)
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+    yield from _iter_openai_stream("https://openrouter.ai/api/v1/chat/completions", headers, payload)
+
+
 PROVIDER_CHAIN = [
     {"name": "dl_deepseek", "func": call_dl_deepseek},
+    {"name": "tokenharbor", "func": call_tokenharbor},
+    {"name": "openrouter", "func": call_openrouter},
     {"name": "omniroute_luna", "func": call_omniroute_luna},
     {"name": "omniroute_particle", "func": call_omniroute_particle},
     {"name": "groq_120b", "func": call_groq_120b},
@@ -1180,10 +1216,17 @@ def ensure_tui_config(base_url: str | None = None) -> dict:
 
     merged = dict(existing)
     merged["$schema"] = existing.get("$schema", desired["$schema"])
-    merged.setdefault("model", desired["model"])
     merged.setdefault("theme", desired["theme"])
     provider = dict(existing.get("provider") or {})
-    provider["harvis"] = desired["provider"]["harvis"]
+    # The local router is opt-in. scripts/sync-env.py removes it, so re-adding it
+    # here on every bridge start put dead harvis/* models back in the pickers.
+    if os.environ.get("HARVIS_ROUTER_PROVIDER") == "1":
+        provider["harvis"] = desired["provider"]["harvis"]
+        merged.setdefault("model", desired["model"])
+    else:
+        provider.pop("harvis", None)
+        if str(merged.get("model") or "").startswith("harvis/"):
+            merged.pop("model")
     merged["provider"] = provider
     mcp = dict(existing.get("mcp") or {})
     mcp["harvis-tools"] = desired["mcp"]["harvis-tools"]

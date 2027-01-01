@@ -4,13 +4,15 @@
 Usage:
     python3 scripts/sync-env.py             # sync .env -> opencode.json + persona.md
     python3 scripts/sync-env.py --check     # print CHANGED (exit 1) if .env differs from last sync
-    python3 scripts/sync-env.py --restart   # sync, then restart active HARVIS user services
+    python3 scripts/sync-env.py --restart   # sync, restart active HARVIS services, reload TUI config
 """
+import base64
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +21,7 @@ TUI_DIR = HARVIS_HOME / "tui"
 CONFIG_FILE = HARVIS_HOME / "opencode.json"
 PERSONA_FILE = TUI_DIR / "persona.md"
 HASH_FILE = HARVIS_HOME / ".env.sha256"
+SERVICE_FILE = TUI_DIR / "service.json"
 
 
 def _parse_env(path: Path) -> dict[str, str]:
@@ -54,72 +57,36 @@ def _load_merged_env(repo: Path) -> dict[str, str]:
     return merged
 
 
-def sync_all(repo: Path = ROOT) -> dict:
-    env = _load_merged_env(repo)
-    HARVIS_HOME.mkdir(parents=True, exist_ok=True)
-    TUI_DIR.mkdir(parents=True, exist_ok=True)
+def _user_name(env: dict[str, str]) -> str:
+    name = (env.get("HARVIS_USER_NAME") or "").strip()
+    if not name or name == "User":
+        return "User"
+    return name
 
-    # 1. Regenerate personalized persona.md
-    user_name = (env.get("HARVIS_USER_NAME") or "").strip() or "User"
-    persona_updated = False
-    try:
+
+def _generate_persona(repo: Path, env: dict[str, str]) -> str:
+    """Import prompts with the merged env applied so personalize() uses the real name."""
+    for key, val in env.items():
+        if key and val is not None:
+            os.environ[key] = val
+    for mod in ("config", "brain.prompts"):
+        sys.modules.pop(mod, None)
+    if str(repo) not in sys.path:
         sys.path.insert(0, str(repo))
-        import config as _cfg
-        import brain.prompts as _prompts
+    import brain.prompts as _prompts
 
-        text = _prompts.TUI_PERSONA
-        for old in (_cfg.USER_NAME, "Harold"):
-            if old and old != user_name:
-                text = text.replace(old, user_name).replace(old.upper(), user_name.upper())
-        new_persona = text.strip() + "\n"
-        if not PERSONA_FILE.exists() or PERSONA_FILE.read_text(encoding="utf-8") != new_persona:
-            PERSONA_FILE.write_text(new_persona, encoding="utf-8")
-            persona_updated = True
-    except Exception:
-        pass
+    return _prompts.TUI_PERSONA.strip() + "\n"
 
-    # 2. Update ~/.harvis/opencode.json
-    cfg: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
 
-    cfg.setdefault("$schema", "https://opencode.ai/config.json")
-    cfg.setdefault("model", "opencode/deepseek-v4.1-flash-free")
-    cfg.setdefault("theme", "harvis")
-
-    if PERSONA_FILE.exists():
-        instructions = cfg.setdefault("instructions", [])
-        p_str = str(PERSONA_FILE.resolve())
-        if p_str not in instructions:
-            instructions.append(p_str)
-
+def _write_provider_config(cfg: dict, env: dict[str, str]) -> dict:
     providers = cfg.setdefault("provider", {})
-    providers.setdefault(
-        "harvis",
-        {
-            "npm": "@ai-sdk/openai-compatible",
-            "name": "HARVIS Router",
-            "options": {"baseURL": "http://127.0.0.1:18790/v1", "apiKey": "harvis-local"},
-            "models": {
-                "deepseek-v4.1-flash-1017": {
-                    "name": "DeepSeek V4.1 Flash (HARVIS DL Pool)",
-                    "limit": {"context": 1000000, "output": 65536},
-                    "tool_call": True,
-                },
-                "harvis-auto": {
-                    "name": "HARVIS Auto Router",
-                    "limit": {"context": 128000, "output": 8192},
-                    "tool_call": True,
-                },
-            },
-        },
-    )
+
+    # The old local "harvis" router is only useful when a desktop provider key exists.
+    # New installs use OpenCode's own free models plus Token Harbor / OpenRouter.
+    providers.pop("harvis", None)
+    providers.pop("tokenharbor", None)
 
     th_key = (env.get("TOKENHARBOR_API_KEY") or env.get("TOKENHARBOR") or "").strip()
-    providers.pop("tokenharbor", None)
     if th_key:
         providers["tokenharbor-free"] = {
             "npm": "@ai-sdk/openai-compatible",
@@ -140,6 +107,74 @@ def sync_all(repo: Path = ROOT) -> dict:
         }
     else:
         providers.pop("tokenharbor-free", None)
+
+    or_key = (env.get("OPENROUTER") or env.get("OPENROUTER_API_KEY") or "").strip()
+    or_model = (env.get("OPENROUTER_MODEL") or "particle-ai/particle-1:free").strip()
+    if or_key:
+        providers["openrouter-free"] = {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "OpenRouter Free",
+            "options": {"baseURL": "https://openrouter.ai/api/v1", "apiKey": or_key},
+            "models": {
+                or_model: {
+                    "name": "Particle-1 (Free)",
+                    "limit": {"context": 1048576, "output": 128000},
+                    "tool_call": True,
+                },
+            },
+        }
+    else:
+        providers.pop("openrouter-free", None)
+
+    return {"tokenharbor": bool(th_key), "openrouter": bool(or_key)}
+
+
+def sync_all(repo: Path = ROOT) -> dict:
+    env = _load_merged_env(repo)
+    HARVIS_HOME.mkdir(parents=True, exist_ok=True)
+    TUI_DIR.mkdir(parents=True, exist_ok=True)
+
+    user_name = _user_name(env)
+
+    # 1. Regenerate personalized persona.md (uses HARVIS_USER_NAME, never hardcoded)
+    persona_updated = False
+    try:
+        new_persona = _generate_persona(repo, env)
+        if not PERSONA_FILE.exists() or PERSONA_FILE.read_text(encoding="utf-8") != new_persona:
+            PERSONA_FILE.write_text(new_persona, encoding="utf-8")
+            persona_updated = True
+    except Exception:
+        pass
+
+    # 2. Update ~/.harvis/opencode.json
+    cfg: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+
+    cfg.setdefault("$schema", "https://opencode.ai/config.json")
+    cfg.setdefault("theme", "harvis")
+
+    if PERSONA_FILE.exists():
+        instructions = cfg.setdefault("instructions", [])
+        p_str = str(PERSONA_FILE.resolve())
+        if p_str not in instructions:
+            instructions.append(p_str)
+
+    flags = _write_provider_config(cfg, env)
+
+    # Pick a working default model and replace dead harvis/* defaults.
+    current_model = str(cfg.get("model") or "")
+    if not current_model or current_model.startswith("harvis/"):
+        if flags["tokenharbor"]:
+            cfg["model"] = "tokenharbor-free/deepseek-v4.1-flash:free"
+        elif flags["openrouter"]:
+            model_id = (env.get("OPENROUTER_MODEL") or "particle-ai/particle-1:free").strip()
+            cfg["model"] = f"openrouter-free/{model_id}"
+        elif not current_model:
+            cfg["model"] = "opencode/deepseek-v4.1-flash-free"
 
     venv_py = repo / ".venv/bin/python"
     py_cmd = str(venv_py) if venv_py.exists() else sys.executable
@@ -162,10 +197,39 @@ def sync_all(repo: Path = ROOT) -> dict:
     return {
         "ok": True,
         "user_name": user_name,
-        "has_tokenharbor": bool(th_key),
+        "has_tokenharbor": flags["tokenharbor"],
+        "has_openrouter": flags["openrouter"],
+        "model": cfg.get("model"),
         "persona_updated": persona_updated,
         "config": str(CONFIG_FILE),
     }
+
+
+def reload_tui_config(timeout: float = 20.0) -> dict:
+    """Ask the running harvis-tui server to rebuild its loaded locations/config."""
+    port, password = 18791, ""
+    try:
+        data = json.loads(SERVICE_FILE.read_text(encoding="utf-8"))
+        port = int(data.get("port") or port)
+        password = str(data.get("password") or "")
+    except (OSError, ValueError, TypeError):
+        pass
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/location/reload",
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode(),
+            "accept": "application/json",
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = int(resp.status)
+        return {"ok": 200 <= status < 300, "status": status}
+    except Exception as exc:  # noqa: BLE001 - report so the UI can show a real error
+        return {"ok": False, "error": str(exc)}
 
 
 def restart_active_services() -> list[str]:
@@ -203,6 +267,7 @@ def main() -> int:
     info = sync_all(ROOT)
     if "--restart" in args:
         info["restarted"] = restart_active_services()
+        info["tui_reload"] = reload_tui_config()
     print(json.dumps(info))
     return 0
 

@@ -51,7 +51,7 @@ from db.store import (
     create_session, get_active_session, set_active_session,
     list_user_sessions, get_session_info, update_session, get_recent_sessions_summary
 )
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, personalize
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, personalize, USER_NAME
 
 ensure_dirs()
 _HARVIS_HOME = str(HARVIS_HOME)
@@ -741,7 +741,7 @@ async def voice_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if enable:
         io_ctx = _io_for(msg)
         greeting = (
-            "[warm, excited] Hey Harold! [soft chuckle] Voice mode is live on the new voice now... "
+            f"[warm, excited] Hey {USER_NAME}! [soft chuckle] Voice mode is live on the new voice now... "
             "[curious, playful] honestly feels way nicer already — [warmly] drop a voice note anytime, "
             "even when I'm deep in a background task and we'll just talk right through it."
         )
@@ -1286,7 +1286,7 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _send_voice_reply(
                 io_ctx,
                 update.message,
-                "[warmly] Got your answer, Harold! Continuing right now.",
+                f"[warmly] Got your answer, {USER_NAME}! Continuing right now.",
                 footer_html=f"\n\n<i>Heard: {ui.esc(transcript[:200])}</i>",
             )
         return
@@ -1473,7 +1473,7 @@ async def _reply_midrun_voice(update, uid: int, prompt_text: str, mode: str = "f
             "role": "user",
             "content": (
                 f"[Background Task Status]\n{snapshot}\n\n"
-                f"[Harold just spoke to you while you are working in the background]\n"
+                f"[{USER_NAME} just spoke to you while you are working in the background]\n"
                 f"{prompt_text}\n\n"
                 "Respond right now like a warm, expressive human in 1-3 short spoken sentences packed with natural "
                 "ElevenLabs v3 [audio tags] (e.g. [warmly], [soft chuckle], [thoughtful], [excited], [sighs], ... pauses). "
@@ -1494,7 +1494,7 @@ async def _reply_midrun_voice(update, uid: int, prompt_text: str, mode: str = "f
         )
         raw_reply = clean_response((resp or {}).get("content") or "")
         if not raw_reply:
-            raw_reply = "[warm, reassuring tone] Got it, Harold... [soft chuckle] heard you loud and clear — already slipped that into what I'm running right now!"
+            raw_reply = f"[warm, reassuring tone] Got it, {USER_NAME}... [soft chuckle] heard you loud and clear — already slipped that into what I'm running right now!"
     except Exception as exc:
         logger.warning(f"Mid-run voice reply LLM failed: {exc}")
         raw_reply = "[warmly] Hey, I caught that! [continues after a beat] Updated the background task — keep talking to me if anything else comes up."
@@ -1520,7 +1520,7 @@ async def _maybe_send_progress_voice(update, uid: int, note_text: str) -> None:
     clean_note = clean_response(note_text).strip()
     if not clean_note:
         return
-    spoken = f"[warmly, checking in] Quick update, Harold — [thoughtful] {clean_note[:280]}"
+    spoken = f"[warmly, checking in] Quick update, {USER_NAME} — [thoughtful] {clean_note[:280]}"
     io_ctx = _io_for(update.message)
     sent = await _send_voice_reply(io_ctx, update.message, spoken)
     if sent and state is ACTIVE_TASK_STATE.get(uid):

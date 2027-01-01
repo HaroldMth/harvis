@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -113,7 +114,23 @@ export OPENCODE_CONFIG="${{OPENCODE_CONFIG:-$HOME/.harvis/opencode.json}}"
 export OPENCODE_CONFIG_DIR="${{OPENCODE_CONFIG_DIR:-$HOME/.harvis/tui}}"
 export HARVIS_BRIDGE_URL="${{HARVIS_BRIDGE_URL:-http://127.0.0.1:18790/v1}}"
 export HARVIS_WORKSPACE_URL="${{HARVIS_WORKSPACE_URL:-http://127.0.0.1:18793}}"
-export HARVIS_REPO="${{HARVIS_REPO:-{ROOT}}}"
+if [ -z "${{HARVIS_REPO:-}}" ]; then
+  for _cand in "$HOME/HARVIS" "$HOME/Harvis"; do
+    if [ -f "$_cand/scripts/sync-env.py" ]; then HARVIS_REPO="$_cand"; break; fi
+  done
+  if [ -z "${{HARVIS_REPO:-}}" ] && [ -f "{ROOT}/scripts/sync-env.py" ]; then
+    HARVIS_REPO="{ROOT}"
+  fi
+  unset _cand
+fi
+export HARVIS_REPO="${{HARVIS_REPO:-$HOME/Harvis}}"
+if [ "${{1:-}}" = "update" ]; then
+  shift
+  if [ -x "$HARVIS_REPO/.venv/bin/python" ] && [ -f "$HARVIS_REPO/scripts/update.py" ]; then
+    exec "$HARVIS_REPO/.venv/bin/python" "$HARVIS_REPO/scripts/update.py" "$@"
+  fi
+  exec python3 "$HARVIS_REPO/scripts/update.py" "$@"
+fi
 if [ -x "$HARVIS_REPO/.venv/bin/python" ] && [ -f "$HARVIS_REPO/scripts/sync-env.py" ]; then
   "$HARVIS_REPO/.venv/bin/python" "$HARVIS_REPO/scripts/sync-env.py" >/dev/null 2>&1 || true
 fi
@@ -140,7 +157,7 @@ exec bash -c 'while true; harvis; sleep 1; done'
 """
 
 
-def _write_opencode_config(th_key: str, user_name: str = ""):
+def _write_opencode_config(th_key: str, user_name: str = "", openrouter_key: str = ""):
     HARVIS_HOME.mkdir(parents=True, exist_ok=True)
     TUI_DIR.mkdir(parents=True, exist_ok=True)
     svc = TUI_DIR / "service.json"
@@ -152,13 +169,14 @@ def _write_opencode_config(th_key: str, user_name: str = ""):
     persona_path = TUI_DIR / "persona.md"
     try:
         name = (user_name or "").strip() or os.environ.get("HARVIS_USER_NAME") or "User"
+        if not name or name == "User":
+            name = os.environ.get("HARVIS_USER_NAME") or "User"
+        os.environ["HARVIS_USER_NAME"] = name
         sys.path.insert(0, str(ROOT))
-        import config as _cfg
+        for mod in ("config", "brain.prompts"):
+            sys.modules.pop(mod, None)
         import brain.prompts as _prompts
         text = _prompts.TUI_PERSONA
-        for old in (_cfg.USER_NAME, "Harold"):
-            if old and old != name:
-                text = text.replace(old, name).replace(old.upper(), name.upper())
         persona_path.write_text(text.strip() + "\n", encoding="utf-8")
     except Exception:
         pass
@@ -179,24 +197,7 @@ def _write_opencode_config(th_key: str, user_name: str = ""):
             instructions.append(str(persona_path))
 
     providers = cfg.setdefault("provider", {})
-    providers["harvis"] = {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "HARVIS Router",
-        "options": {"baseURL": "http://127.0.0.1:18790/v1", "apiKey": "harvis-local"},
-        "models": {
-            "deepseek-v4.1-flash-1017": {
-                "name": "DeepSeek V4.1 Flash (HARVIS DL Pool)",
-                "limit": {"context": 1000000, "output": 65536},
-                "tool_call": True,
-            },
-            "harvis-auto": {
-                "name": "HARVIS Auto Router",
-                "limit": {"context": 128000, "output": 8192},
-                "tool_call": True,
-            },
-        },
-    }
-
+    providers.pop("harvis", None)
     providers.pop("tokenharbor", None)
     if th_key:
         providers["tokenharbor-free"] = {
@@ -216,6 +217,26 @@ def _write_opencode_config(th_key: str, user_name: str = ""):
                 },
             },
         }
+
+    or_key = (openrouter_key or "").strip()
+    if or_key:
+        providers["openrouter-free"] = {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "OpenRouter Free",
+            "options": {"baseURL": "https://openrouter.ai/api/v1", "apiKey": or_key},
+            "models": {
+                "particle-ai/particle-1:free": {
+                    "name": "Particle-1 (Free)",
+                    "limit": {"context": 1048576, "output": 128000},
+                    "tool_call": True,
+                },
+            },
+        }
+    else:
+        providers.pop("openrouter-free", None)
+
+    if str(cfg.get("model") or "").startswith("harvis/") or not cfg.get("model"):
+        cfg["model"] = "tokenharbor-free/deepseek-v4.1-flash:free" if th_key else "opencode/deepseek-v4.1-flash-free"
 
     cfg.setdefault("mcp", {})["harvis-tools"] = {
         "type": "local",
@@ -440,6 +461,20 @@ def save_env(path: Path, values: dict):
     path.chmod(0o600)
 
 
+def _read_env_value(key: str) -> str:
+    env = ROOT / ".env"
+    if not env.exists():
+        return ""
+    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if line.startswith(key + "="):
+            val = line.split("=", 1)[1].strip().strip('"').strip("'")
+            return "" if val == "User" else val
+    return ""
+
+
 class Installer(App):
     CSS = """
     Screen {
@@ -527,7 +562,7 @@ class Installer(App):
                     with RadioSet(id="target"):
                         yield RadioButton(".env in repo (recommended)", value=True)
                         yield RadioButton("~/.tokens (overrides .env)")
-                    yield Input(placeholder="HARVIS_USER_NAME (what HARVIS calls you)", id="HARVIS_USER_NAME")
+                    yield Input(value=_read_env_value("HARVIS_USER_NAME"), placeholder="HARVIS_USER_NAME (what HARVIS calls you)", id="HARVIS_USER_NAME")
                     for key, hint in KEYS:
                         yield Input(placeholder=f"{key} — {hint}", password=True, id=key)
                 with VerticalScroll(id="install"):
@@ -579,11 +614,21 @@ class Installer(App):
             log.write(f"[dry-run] write {LOCAL_BIN / 'harvis'}, {CONFIG_FILE}, systemd units (desktop={'desktop_kitty' in picked})")
         else:
             try:
+                env_file = ROOT / ".env"
+                if not env_file.exists():
+                    example = ROOT / ".env.example"
+                    env_file.write_text(example.read_text() if example.exists() else "")
+                    env_file.chmod(0o600)
+                if values:
+                    save_env(target, values)
                 _write_opencode_config(
                     values.get("TOKENHARBOR_API_KEY", ""),
                     values.get("HARVIS_USER_NAME", ""),
+                    values.get("OPENROUTER", ""),
                 )
                 _write_desktop_and_services("desktop_kitty" in picked)
+                if (ROOT / "scripts/sync-env.py").exists():
+                    subprocess.run([PY, str(ROOT / "scripts/sync-env.py")], cwd=ROOT, check=False)
                 log.write(f"wrote {CONFIG_FILE} (MCP cwd: {ROOT})")
                 log.write(f"wrote {LOCAL_BIN / 'harvis'}")
             except Exception as err:
@@ -605,17 +650,6 @@ class Installer(App):
                     break
             bar.advance(1)
 
-        if not DRY:
-            try:
-                env_file = ROOT / ".env"
-                if not env_file.exists():
-                    example = ROOT / ".env.example"
-                    env_file.write_text(example.read_text() if example.exists() else "")
-                    env_file.chmod(0o600)
-                if values:
-                    save_env(target, values)
-            except OSError as err:
-                self.failed.append(f"Saving keys ({err})")
         log.write(f"keys: {', '.join(values) or 'none'} -> {target}")
         bar.advance(1)
 
@@ -628,9 +662,12 @@ class Installer(App):
             done.append(f"  • Pair mobile:   {PY} -m brain.mobile_companion --pair-code\n", "#a1a1aa")
             if "services_247" not in picked:
                 done.append(
-                    "  • Enable 24/7:   systemctl --user enable --now harvis-bridge harvis-companion harvis-lan-relay\n",
+                    "  - Enable 24/7:   systemctl --user enable --now harvis-bridge harvis-companion harvis-lan-relay\n",
                     "#a1a1aa",
                 )
+            done.append("  - Update:        harvis update\n", "#a1a1aa")
+            done.append('  - PATH:          export PATH="$HOME/.local/bin:$PATH"\n', "#a1a1aa")
+            done.append("  - Firewall:      ufw allow 18801/tcp && ufw allow 18792/tcp\n", "#a1a1aa")
         self.query_one("#done", Static).update(done)
         await asyncio.sleep(1.0)
         self.show(4)
