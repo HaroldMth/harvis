@@ -122,5 +122,6 @@ Optional: bash setup-opencode.sh adds the HARVIS models and tools to your own
 OpenCode install (run `.venv/bin/python main.py --serve` first).
 
 Voice input needs the Silero model (already in audio/) and packages from README.md.
-Desktop control is KDE/Wayland only.
+Desktop and phone remote control support GNOME and KDE Wayland portals. Make sure your desktop's
+xdg-desktop-portal backend and PipeWire/GStreamer screen-capture plugins are installed; see README.md.
 EOF

@@ -2,6 +2,7 @@ import subprocess
 import shutil
 import logging
 import re
+import os
 
 from tools.session import graphical_env, launch_detached
 
@@ -106,18 +107,26 @@ def open_app(name: str, url: str = None):
 
     key = name.lower().strip()
 
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    gnome = "gnome" in desktop
+    settings_apps = ["gnome-control-center", "systemsettings"] if gnome else ["systemsettings", "gnome-control-center"]
+    file_apps = ["nautilus", "dolphin"] if gnome else ["dolphin", "nautilus"]
     DESKTOP_APP_MAP = {
-        "settings": "systemsettings",
-        "kde settings": "systemsettings",
-        "kde system settings": "systemsettings",
-        "system settings": "systemsettings",
-        "files": "dolphin",
-        "file manager": "dolphin",
-        "dolphin": "dolphin",
+        "settings": settings_apps,
+        "gnome settings": ["gnome-control-center"],
+        "kde settings": ["systemsettings"],
+        "kde system settings": ["systemsettings"],
+        "system settings": settings_apps,
+        "files": file_apps,
+        "file manager": file_apps,
+        "dolphin": ["dolphin"],
+        "nautilus": ["nautilus"],
         "antigravity": "antigravity",
     }
 
-    app_bin = DESKTOP_APP_MAP.get(key, name)
+    mapped = DESKTOP_APP_MAP.get(key, name)
+    app_candidates = mapped if isinstance(mapped, list) else [mapped]
+    app_bin = next((candidate for candidate in app_candidates if shutil.which(candidate)), app_candidates[0])
 
     # 1. Explicit URL passed -> open site in browser
     if url:
@@ -167,8 +176,12 @@ APP_PROCESS_MAP = {
     "google chrome": ["google-chrome-stable", "google-chrome", "chrome", "chromium"],
     "google-chrome": ["google-chrome-stable", "google-chrome", "chrome", "chromium"],
     "dolphin": ["dolphin"],
-    "settings": ["systemsettings", "kcmshell5", "kcmshell6"],
-    "system settings": ["systemsettings"],
+    "nautilus": ["nautilus"],
+    "file manager": ["dolphin", "nautilus"],
+    "files": ["dolphin", "nautilus"],
+    "settings": ["systemsettings", "gnome-control-center", "kcmshell5", "kcmshell6"],
+    "gnome settings": ["gnome-control-center"],
+    "system settings": ["systemsettings", "gnome-control-center"],
     "systemsettings": ["systemsettings"],
     "kde settings": ["systemsettings"],
     "kde system settings": ["systemsettings"],
@@ -198,7 +211,7 @@ def close_app(name: str) -> dict:
             continue
 
         if key in ("all", "everything"):
-            targets = ["google-chrome-stable", "google-chrome", "chrome", "dolphin", "systemsettings", "firefox", "code", "spotify"]
+            targets = ["google-chrome-stable", "google-chrome", "chrome", "dolphin", "nautilus", "systemsettings", "gnome-control-center", "firefox", "code", "spotify"]
         elif key in APP_PROCESS_MAP:
             targets = APP_PROCESS_MAP[key]
         else:

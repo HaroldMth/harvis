@@ -1,14 +1,14 @@
 """
-HARVIS geometry - exact screen math, cursor feedback and calibrated pointer moves.
+HARVIS geometry - screen layout, cursor feedback and calibrated pointer moves.
 
 Coordinate spaces (never mixed silently):
-  logical : KDE/Wayland compositor coordinates. What kdotool reports, what the
-            cursor lives in. All public click/move functions take these.
+  logical : compositor coordinates. What kdotool reports on KDE or Mutter
+            reports on GNOME. All public click/move functions take these.
   image   : pixels of a screenshot. Converted with ImageMap, never guessed.
 
 Accuracy strategy
-  1. Screen rectangle comes from kscreen-doctor and is cross-checked against the
-     real cursor extents (pointer slammed into the corners and read back).
+  1. Screen rectangle comes from kscreen-doctor or Mutter DisplayConfig and is
+     cross-checked against cursor extents where kdotool is available.
   2. ydotool's absolute mapping is not assumed. It is calibrated (affine fit per
      axis) and every move is closed-loop: move, read the real cursor position
      with kdotool, correct by the measured error, repeat until exact.
@@ -158,6 +158,55 @@ def _from_kscreen():
     return _screen_from_outputs(outs, "kscreen-doctor")
 
 
+def _from_mutter():
+    """Read GNOME's current logical monitor layout over Mutter DisplayConfig."""
+    if "gnome" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+        return None
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync(
+            "org.gnome.Mutter.DisplayConfig",
+            "/org/gnome/Mutter/DisplayConfig",
+            "org.gnome.Mutter.DisplayConfig",
+            "GetCurrentState",
+            None,
+            None,
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+        )
+        _serial, monitors, logical_monitors, _properties = reply.unpack()
+        monitor_by_connector = {monitor[0][0]: monitor for monitor in monitors}
+        outputs = []
+        for logical in logical_monitors:
+            x, y, scale, transform, _primary, attached, _props = logical
+            if not scale:
+                continue
+            for connector, _vendor, _product, _serial in attached:
+                monitor = monitor_by_connector.get(connector)
+                if not monitor:
+                    continue
+                modes = monitor[1]
+                mode = next(
+                    (m for m in modes if m[6].get("is-current", False)),
+                    modes[0] if modes else None,
+                )
+                if not mode:
+                    continue
+                width, height = float(mode[1]), float(mode[2])
+                if int(transform) in (1, 3, 5, 7):
+                    width, height = height, width
+                outputs.append(Output(connector, float(x), float(y), width / scale, height / scale, float(scale)))
+        return _screen_from_outputs(outputs, "GNOME Mutter DisplayConfig") if outputs else None
+    except Exception as exc:  # noqa: BLE001 - keep existing fallback paths available
+        logger.debug("Could not read GNOME monitor layout: %s", exc)
+        return None
+
+
 # ----------------------------------------------------------------------------
 # Cursor feedback
 # ----------------------------------------------------------------------------
@@ -219,7 +268,7 @@ _FALLBACK = {}
 
 
 def get_screen() -> Screen:
-    raw = _from_kscreen()
+    raw = _from_kscreen() or _from_mutter()
     if raw is None:
         if "s" in _FALLBACK:
             return _FALLBACK["s"]

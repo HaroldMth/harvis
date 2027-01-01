@@ -212,7 +212,7 @@ def desktop_look(mode: str = "windows", max_chars: int = 4000) -> dict:
         mode:
           - 'windows': Fast overview of active and open windows (via kdotool or AT-SPI).
           - 'ui': Traverses the active window's accessibility widget tree (buttons, inputs, labels).
-          - 'ocr': Fullscreen OCR capture using spectacle + tesseract (for non-accessible apps).
+          - 'ocr': Fullscreen OCR capture using the available desktop screenshot tool + tesseract.
         max_chars: Maximum output characters to prevent context bloat.
     """
     mode = (mode or "windows").strip().lower()
@@ -282,15 +282,14 @@ def desktop_look(mode: str = "windows", max_chars: int = 4000) -> dict:
         return {"success": True, "output": "\n".join(out)[:max_chars]}
 
     elif mode == "ocr":
-        if not shutil.which("spectacle"):
-            return {"success": False, "error": "spectacle is not installed for taking screenshots."}
         if not shutil.which("tesseract"):
             return {"success": False, "error": "tesseract is not installed for OCR."}
 
         # Take silent background fullscreen screenshot
-        _sh(f"spectacle -b -n -f -o {TMP_SNAP_PATH}")
-        if not os.path.exists(TMP_SNAP_PATH):
-            return {"success": False, "error": "Failed to capture screenshot with spectacle."}
+        from tools.desktop import screenshot
+        captured = screenshot(TMP_SNAP_PATH)
+        if not captured.get("success") or not os.path.exists(TMP_SNAP_PATH):
+            return {"success": False, "error": captured.get("error", "Failed to capture screenshot.")}
 
         # Run OCR
         ocr_text = _sh(f"tesseract {TMP_SNAP_PATH} stdout 2>/dev/null")
@@ -473,6 +472,27 @@ def desktop_focus(window: str) -> dict:
         return {"success": False, "error": "Window name substring is required."}
     rc, out = _wcu("focus", window.strip())
     if rc != 0:
+        # The portal helper's focus operation is compositor-specific. AT-SPI
+        # provides a GNOME-friendly fallback for accessible application windows.
+        Atspi = _get_atspi()
+        if Atspi:
+            try:
+                desk = Atspi.get_desktop(0)
+                needle = window.strip().casefold()
+                for i in range(desk.get_child_count()):
+                    app = desk.get_child_at_index(i)
+                    if not app:
+                        continue
+                    for j in range(app.get_child_count()):
+                        target = app.get_child_at_index(j)
+                        title = (target.get_name() or "").strip()
+                        if title and needle in title.casefold():
+                            component = target.queryComponent()
+                            if component and component.grabFocus():
+                                return {"success": True, "output": f"Focused window: {title}"}
+                return {"success": False, "error": f"Could not focus '{window}': no matching accessible window."}
+            except Exception as exc:
+                logger.debug("AT-SPI window focus failed: %s", exc)
         return {"success": False, "error": f"Could not focus window: {out}"}
     return {"success": True, "output": out or f"Focused window matching '{window}'."}
 
@@ -509,12 +529,10 @@ def _capture(path: str = TMP_SNAP_PATH):
         s1 = geo.get_screen()
         if os.path.exists(path):
             os.remove(path)
-        if shutil.which("spectacle"):
-            geo.run(["spectacle", "-b", "-n", "-f", "-o", path], 20)
-        elif shutil.which("grim"):
-            geo.run(["grim", path], 20)
-        else:
-            raise geo.GeometryError("No screenshot tool (need spectacle or grim).")
+        from tools.desktop import screenshot
+        captured = screenshot(path)
+        if not captured.get("success"):
+            raise geo.GeometryError(captured.get("error", "Screenshot capture failed."))
         if not _wait_stable(path):
             continue
         if geo.get_screen().key != s1.key:

@@ -1,4 +1,4 @@
-"""Live remote desktop for HARVIS Mobile (KDE Plasma 6 / Wayland).
+"""Live remote desktop for HARVIS Mobile (Wayland desktop portals).
 
 One xdg-desktop-portal RemoteDesktop + ScreenCast session, opened on demand and
 closed again after a period of inactivity:
@@ -9,9 +9,10 @@ closed again after a period of inactivity:
   * video  the portal's PipeWire stream -> GStreamer -> JPEG frames. The
            companion serves them to the phone as MJPEG.
 
-It reuses wayland-computer-use's restore token, so KDE's consent dialog only
-appears if that token is missing or stale; after one approval the session
-reopens silently.
+It uses the standard xdg-desktop-portal RemoteDesktop and ScreenCast
+interfaces. This works with portal backends such as KDE Plasma and GNOME.
+The portal restore token is reused when available; the desktop may ask the
+user to approve a new or expired session.
 
 Dependencies (all already used by HARVIS): ``dbus-fast``, ``wayland-computer-use``,
 PyGObject with GStreamer (``gst-plugin-pipewire`` + ``gst-plugins-good``).
@@ -33,11 +34,38 @@ from typing import Any
 
 LOG = logging.getLogger("harvis.remote")
 
-CONNECT_TIMEOUT = 150.0        # first use may wait for the KDE consent dialog
+CONNECT_TIMEOUT = 150.0        # first use may wait for the desktop consent dialog
 BATCH_TIMEOUT = 8.0
 IDLE_CLOSE_SECONDS = 90.0      # close the portal session after this much inactivity
 STREAM_LINGER_SECONDS = 20.0   # keep the pipeline briefly after the last viewer leaves
 MAX_EVENTS_PER_BATCH = 200
+
+
+def _desktop_session_info() -> tuple[str, str]:
+    """Return a friendly desktop and session type for diagnostics/status."""
+    try:
+        from tools.session import graphical_env
+        env = graphical_env()
+    except Exception:  # noqa: BLE001 - environment-only fallback for minimal installs
+        env = os.environ
+    desktops = env.get("XDG_CURRENT_DESKTOP", "").replace(":", ";").split(";")
+    desktop = next((item.strip() for item in desktops if item.strip()), "unknown")
+    session = env.get("XDG_SESSION_TYPE", "").strip().lower() or "unknown"
+    return desktop, session
+
+
+def _restore_token_path():
+    """Use the established token location without requiring a KDE-specific tool.
+
+    Keep the wayland-computer-use location so existing HARVIS installs retain
+    their approved portal session when upgrading.
+    """
+    from pathlib import Path
+
+    configured = os.environ.get("HARVIS_PORTAL_RESTORE_TOKEN", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".wayland-computer-use" / "portal-restore-token"
 
 
 class RemoteDesktopError(RuntimeError):
@@ -52,7 +80,6 @@ class RemoteDesktop:
         self._aio_lock: asyncio.Lock | None = None
 
         # portal session (touched only from the loop thread)
-        self._wcu: Any = None
         self._bus: Any = None
         self._rd: Any = None
         self._sc: Any = None
@@ -99,7 +126,10 @@ class RemoteDesktop:
             return fut.result(timeout)
         except concurrent.futures.TimeoutError as exc:
             fut.cancel()
-            raise RemoteDesktopError("remote desktop timed out (is the KDE consent dialog waiting?)") from exc
+            desktop, _ = _desktop_session_info()
+            raise RemoteDesktopError(
+                f"remote desktop timed out on {desktop} (is the screen sharing consent dialog waiting?)"
+            ) from exc
 
     # ── portal session ─────────────────────────────────────────────────────
     async def _request(self, call: Any, *args: Any, options: dict) -> dict:
@@ -163,7 +193,7 @@ class RemoteDesktop:
         import fcntl
 
         self._wcu = wcu
-        token_file = wcu.TOKEN_FILE
+        token_file = _restore_token_path()
         # restore_token is single-use; share the CLI's lock so we never race it
         lock_path = token_file.with_suffix(".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -528,8 +558,11 @@ class RemoteDesktop:
         with self._cv:
             viewers = self._viewers
         size = self._stream_size
+        desktop, session_type = _desktop_session_info()
         return {
             "available": deps_ok,
+            "desktop": desktop,
+            "session_type": session_type,
             "connected": self._connected,
             "streaming": self._pipeline is not None,
             "viewers": viewers,

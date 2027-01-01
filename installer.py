@@ -321,8 +321,9 @@ def _write_desktop_and_services(want_desktop: bool):
 
     uid = os.getuid()
     display = os.environ.get("DISPLAY", ":0")
-    wayland = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    wayland = os.environ.get("WAYLAND_DISPLAY", "")
     xdg_rt = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    dbus_address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", f"unix:path={xdg_rt}/bus")
 
     (SYSTEMD_DIR / "harvis-bridge.service").write_text(
         "[Unit]\nDescription=HARVIS Bridge Daemon\n"
@@ -345,6 +346,7 @@ def _write_desktop_and_services(want_desktop: bool):
         f'Environment="DISPLAY={display}"\n'
         f'Environment="WAYLAND_DISPLAY={wayland}"\n'
         f'Environment="XDG_RUNTIME_DIR={xdg_rt}"\n'
+        f'Environment="DBUS_SESSION_BUS_ADDRESS={dbus_address}"\n'
         f"ExecStart={PY} -m brain.mobile_companion --host 0.0.0.0 --port 18792\n"
         "Restart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
     )
@@ -670,6 +672,7 @@ class Installer(App):
             done.append("  - Update:        harvis update\n", "#a1a1aa")
             done.append('  - PATH:          export PATH="$HOME/.local/bin:$PATH"\n', "#a1a1aa")
             done.append("  - Firewall:      ufw allow 18801/tcp && ufw allow 18792/tcp\n", "#a1a1aa")
+            done.append("  - GNOME/KDE:     install your xdg-desktop-portal backend + PipeWire/GStreamer plugins (README)\n", "#a1a1aa")
         self.query_one("#done", Static).update(done)
         await asyncio.sleep(1.0)
         self.show(4)

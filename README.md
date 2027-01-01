@@ -4,7 +4,7 @@ A local AI agent for your Linux desktop. Talk to it in a terminal, by voice, or 
 
 The terminal interface is a rebranded build of [OpenCode](https://github.com/anomalyco/opencode) (MIT), so you get its agent loop and TUI. Model calls go through a small local bridge to the HARVIS provider chain, and HARVIS-only tools (screen, desktop, planner, Telegram) are exposed to the agent over MCP.
 
-> **Status:** early, built on a KDE Plasma / Wayland, Arch-based setup. Desktop vision is Linux-specific (see [Platform notes](#platform-notes)). The LLM provider layer is being reworked, so provider names and keys may change.
+> **Status:** early, built on an Arch-based Linux setup. Desktop vision and control are Linux-specific (see [Platform notes](#platform-notes)). Live phone remote control uses Wayland portals supported by GNOME and KDE Plasma.
 
 ## Features
 
@@ -55,8 +55,14 @@ bash tui/build.sh       # builds ~/.harvis/bin/harvis-tui (needs bun)
 **System packages** (Arch names):
 
 ```bash
-sudo pacman -S tesseract tesseract-data-eng wl-clipboard python-gobject at-spi2-core spectacle
+sudo pacman -S tesseract tesseract-data-eng wl-clipboard python-gobject at-spi2-core \
+  xdg-desktop-portal pipewire gst-plugin-pipewire gst-plugins-good
 ```
+
+For phone live streaming, install the portal backend for the desktop you use:
+`xdg-desktop-portal-gnome` for GNOME or `xdg-desktop-portal-kde` for KDE
+Plasma. The HARVIS installer installs Python packages, but does not install or
+switch your desktop environment or its portal backend.
 
 **Voice model** (needed for voice input):
 
@@ -137,6 +143,12 @@ GET  /companion/vdesk/stream              (MJPEG)
 POST /companion/vdesk/input               {"events":[...]}   (403 in read_only)
 POST /companion/vdesk/open                {"app":"chrome","url":"..."}
 ```
+
+Live desktop streaming and input use `xdg-desktop-portal` RemoteDesktop and
+ScreenCast with PipeWire/GStreamer. GNOME and KDE Plasma Wayland sessions are
+supported when their portal backend and GStreamer PipeWire plugins are
+installed. The desktop may ask for screen sharing permission on first use or
+after its saved portal permission expires.
 
 ## Configuration
 
@@ -221,7 +233,7 @@ tests/              pytest suite
 
 ## Platform notes
 
-- Desktop vision (screenshots, AT-SPI widget tree, click grounding, OCR) targets **KDE Plasma on Wayland**. Without it, the shell, web, Telegram and file tools still work.
+- Desktop vision and control target Linux. GNOME support reads monitor layout through Mutter, uses AT-SPI for accessible windows, and uses xdg-desktop-portal for input and phone streaming. Some window focus, cursor feedback, and multi-monitor behavior still depend on compositor-specific utilities and should be checked on the target GNOME session. Without desktop integration, the shell, web, Telegram and file tools still work.
 - The wake word is off by default. Set `WAKEWORD_ENABLED = True` in `main.py` and `pip install openwakeword` to try it.
 
 ## Contributing

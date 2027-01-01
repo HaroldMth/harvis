@@ -228,18 +228,15 @@ def _diff(a, b) -> float:
 
 def _grab_screen() -> "PIL.Image.Image":
     """Take a fresh screenshot, return PIL Image."""
-    import subprocess, shutil
+    import os
     from PIL import Image
     tmp = "/tmp/harvis_aim_snap.png"
     if os.path.exists(tmp):
         os.remove(tmp)
-    if shutil.which("spectacle"):
-        subprocess.run(["spectacle", "-b", "-n", "-f", "-o", tmp],
-                       capture_output=True, timeout=10)
-    elif shutil.which("grim"):
-        subprocess.run(["grim", tmp], capture_output=True, timeout=10)
-    else:
-        raise RuntimeError("No screenshot tool (need spectacle or grim)")
+    from tools.desktop import screenshot
+    captured = screenshot(tmp)
+    if not captured.get("success") or not os.path.exists(tmp):
+        raise RuntimeError(captured.get("error", "Screenshot capture failed."))
     return Image.open(tmp).copy()
 
 

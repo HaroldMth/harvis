@@ -520,6 +520,9 @@ def screenshot(path: str = None, copy_to_clipboard: bool = False):
     is_kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
 
     candidates = []
+    is_gnome = "gnome" in env.get("XDG_CURRENT_DESKTOP", "").lower()
+    if is_gnome and shutil.which("gnome-screenshot"):
+        candidates.append(["gnome-screenshot", "--file", path])
     if is_kde and shutil.which("spectacle"):
         candidates.append(["spectacle", "-b", "-n", "-o", path])
     if wayland:
