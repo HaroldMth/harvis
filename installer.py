@@ -33,7 +33,7 @@ from textual.widgets import (
 ROOT = Path(__file__).resolve().parent
 DRY = "--dry-run" in sys.argv
 PY = str(ROOT / ".venv/bin/python")
-RELEASE_TAG = os.environ.get("HARVIS_RELEASE_TAG", "v1.0.3")
+RELEASE_TAG = os.environ.get("HARVIS_RELEASE_TAG", "v1.0.4")
 RELEASE_BASE = f"https://github.com/HaroldMth/harvis/releases/download/{RELEASE_TAG}"
 HARVIS_HOME = Path.home() / ".harvis"
 BIN_DIR = HARVIS_HOME / "bin"
