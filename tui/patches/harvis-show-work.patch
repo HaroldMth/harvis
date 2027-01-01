@@ -1,6 +1,8 @@
+diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
+index b4f60ff2..75697414 100644
 --- a/packages/plugin/src/tui/context.ts
 +++ b/packages/plugin/src/tui/context.ts
-@@ -203,6 +203,9 @@
+@@ -203,6 +203,9 @@ export interface SlotMap {
    readonly "session.composer.top": { readonly sessionID: string }
    readonly "session.panel": PanelInput
    readonly "sidebar.content": { readonly sessionID: string }
@@ -10,9 +12,11 @@
    readonly "sidebar.footer": { readonly sessionID: string }
  }
  export type SlotPath = keyof SlotMap
+diff --git a/packages/tui/src/config/keybind.ts b/packages/tui/src/config/keybind.ts
+index 89fa3800..ccfc7604 100644
 --- a/packages/tui/src/config/keybind.ts
 +++ b/packages/tui/src/config/keybind.ts
-@@ -194,6 +194,9 @@
+@@ -194,6 +194,9 @@ export const Definitions = {
    "session.message.user.previous": keybind("none", "Navigate to previous user message"),
    "session.messages_last_user": keybind("alt+end", "Navigate to last user message"),
    "messages.copy": keybind("<leader>y", "Copy message"),
@@ -22,9 +26,39 @@
    "session.undo": keybind("<leader>u", "Undo message"),
    "session.redo": keybind("<leader>r", "Redo message"),
    "session.toggle.thinking": keybind("none", "Toggle thinking blocks visibility"),
+diff --git a/packages/tui/src/context/workspace.tsx b/packages/tui/src/context/workspace.tsx
+index e8a48416..6efe31c8 100644
+--- a/packages/tui/src/context/workspace.tsx
++++ b/packages/tui/src/context/workspace.tsx
+@@ -14,6 +14,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
+ import fs from "node:fs"
+ import os from "node:os"
+ import path from "node:path"
++import { toolLabel } from "../util/tool-label"
+ 
+ export type SidebarView = "overview" | "attachments" | "activity" | "connections"
+ export type AttachmentFilter = "all" | "images" | "documents" | "code" | "archives" | "other"
+@@ -46,6 +47,7 @@ export type ActivityItem = {
+   tool: string
+   status: "running" | "completed" | "error" | "cancelled"
+   timestamp: number
++  label: string
+   summary: string
+   output?: string
+   error?: string
+@@ -506,6 +508,7 @@ export function WorkspaceProvider(props: ParentProps<{ sessionID: string }>) {
+         items.push({
+           id: part.id ?? `${toolName}-${items.length}`,
+           tool: toolName,
++          label: toolLabel(toolName, inp),
+           status,
+           timestamp: ts,
+           summary: summary.replace(/\s+/g, " ").slice(0, 80),
+diff --git a/packages/tui/src/feature-plugins/sidebar/context.tsx b/packages/tui/src/feature-plugins/sidebar/context.tsx
+index 3ea5af7b..e2b9e74d 100644
 --- a/packages/tui/src/feature-plugins/sidebar/context.tsx
 +++ b/packages/tui/src/feature-plugins/sidebar/context.tsx
-@@ -45,7 +45,7 @@
+@@ -45,7 +45,7 @@ export default Plugin.define({
    id: "opencode.sidebar.context",
    setup(context) {
      context.ui.slot({
@@ -33,9 +67,11 @@
        render: (props) => <SidebarContext context={context} sessionID={props.sessionID} />,
      })
    },
+diff --git a/packages/tui/src/feature-plugins/sidebar/mcp.tsx b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+index 6018ff0c..25905cab 100644
 --- a/packages/tui/src/feature-plugins/sidebar/mcp.tsx
 +++ b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
-@@ -96,7 +96,7 @@
+@@ -96,7 +96,7 @@ export default Plugin.define({
    id: "opencode.sidebar.mcp",
    setup(context) {
      context.ui.slot({
@@ -44,9 +80,11 @@
        render: (props) => <SidebarMcp context={context} sessionID={props.sessionID} />,
      })
    },
+diff --git a/packages/tui/src/feature-plugins/sidebar/todo.tsx b/packages/tui/src/feature-plugins/sidebar/todo.tsx
+index d1cf0df2..3407dc43 100644
 --- a/packages/tui/src/feature-plugins/sidebar/todo.tsx
 +++ b/packages/tui/src/feature-plugins/sidebar/todo.tsx
-@@ -51,7 +51,7 @@
+@@ -51,7 +51,7 @@ export default Plugin.define({
    id: "opencode.sidebar.todo",
    setup(context) {
      context.ui.slot({
@@ -55,9 +93,11 @@
        render: (props) => <SidebarTodo context={context} sessionID={props.sessionID} />,
      })
    },
+diff --git a/packages/tui/src/routes/session/group-view.tsx b/packages/tui/src/routes/session/group-view.tsx
+index aef6d39a..e53cec18 100644
 --- a/packages/tui/src/routes/session/group-view.tsx
 +++ b/packages/tui/src/routes/session/group-view.tsx
-@@ -7,13 +7,13 @@
+@@ -7,13 +7,13 @@ import { reasoningSummary } from "../../context/thinking"
  import { AttachmentCard } from "../../component/attachment-card"
  import { SplitBorder } from "../../ui/border"
  import { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"
@@ -73,7 +113,7 @@
  import { use } from "./render-context"
  import { resolvePart } from "./rows"
  import { useRichMedia } from "../../config/flag"
-@@ -110,17 +110,14 @@
+@@ -110,17 +110,14 @@ function GroupContent(props: GroupProps) {
        ? props.completed
        : props.completed || (tools().length > 0 && tools().every((tool) => tool.part.time.completed !== undefined))
    const label = createMemo(() => {
@@ -99,9 +139,11 @@
      return `${completed() ? "Explored" : "Exploring"}: ${names.join(", ")}`
    })
    const toggle = () => disclosure.toggle()
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index eb45e6c5..10e94a32 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -48,7 +48,6 @@
+@@ -48,7 +48,6 @@ import {
    executeCalls,
    executeCallSummary,
    finiteNumber,
@@ -109,7 +151,7 @@
    toolDisplayContent,
    toolDisplayMetadata,
    type ExecuteCall,
-@@ -56,6 +55,9 @@
+@@ -56,6 +55,9 @@ import {
  import { DialogExecute } from "./dialog-execute"
  import { AttachmentCard } from "../../component/attachment-card"
  import { extractToolAttachments, splitAttachment } from "../../util/attachment"
@@ -119,7 +161,7 @@
  import { RetryProvider } from "../../component/retry-provider"
  import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
  import { useClient } from "../../context/client"
-@@ -1638,6 +1640,60 @@
+@@ -1638,6 +1640,60 @@ export function Session(props: {
      },
    ])
  
@@ -180,7 +222,7 @@
    const commands = createMemo(() =>
      [...globalCommands, ...baseAndUnfocusedCommands, ...baseCommands()].map(
        (command) =>
-@@ -3017,12 +3073,21 @@
+@@ -3017,12 +3073,21 @@ type ToolProps = {
  }
  function GenericTool(props: ToolProps) {
    const theme = useTheme()
@@ -204,7 +246,7 @@
    const loading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
  
    return (
-@@ -3031,15 +3096,21 @@
+@@ -3031,15 +3096,21 @@ function GenericTool(props: ToolProps) {
        <InlineTool
          icon={props.part.state.status === "error" ? "✗" : "✓"}
          complete={props.part.state.status === "completed"}
@@ -228,7 +270,7 @@
            <For each={input()}>
              {([key, value]) => (
                <box flexDirection="row">
-@@ -3064,6 +3135,22 @@
+@@ -3064,6 +3135,22 @@ function GenericTool(props: ToolProps) {
                </box>
              )}
            </Show>
@@ -251,7 +293,7 @@
          </box>
        </Show>
      </>
-@@ -3071,8 +3158,7 @@
+@@ -3071,8 +3158,7 @@ function GenericTool(props: ToolProps) {
  }
  
  export function genericToolSummary(tool: string, input: Record<string, unknown>) {
@@ -261,7 +303,7 @@
  }
  
  function useToolPermission(part: () => SessionMessageAssistantTool | undefined) {
-@@ -3319,7 +3405,10 @@
+@@ -3319,7 +3405,10 @@ function ShellDisplay(props: {
    })
    const isRunning = createMemo(() => props.status === "running" || backgroundRunning())
    const workdir = createMemo(() => pathFormatter.format(props.workdir))
@@ -273,9 +315,11 @@
    const [backgroundOutput, setBackgroundOutput] = createSignal("")
    const [outputTruncated, setOutputTruncated] = createSignal(false)
    let loading = false
+diff --git a/packages/tui/src/routes/session/sidebar.tsx b/packages/tui/src/routes/session/sidebar.tsx
+index dc966f4c..64a4f4ac 100644
 --- a/packages/tui/src/routes/session/sidebar.tsx
 +++ b/packages/tui/src/routes/session/sidebar.tsx
-@@ -18,6 +18,7 @@
+@@ -18,6 +18,7 @@ import { Slot } from "../../plugin/render"
  import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
  import "../../component/title-shimmer"
  import { getScrollAcceleration } from "../../util/scroll"
@@ -283,7 +327,7 @@
  import { SESSION_SIDEBAR_WIDTH } from "../../ui/layout"
  
  const FILTER_TABS: Array<{ id: AttachmentFilter; label: string }> = [
-@@ -47,9 +48,9 @@
+@@ -47,9 +48,9 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
    const compact = () => sidebarWidth() <= 30
  
    const [overviewOpen, setOverviewOpen] = createSignal(true)
@@ -296,17 +340,27 @@
    const [attIndex, setAttIndex] = createSignal(0)
    const [actIndex, setActIndex] = createSignal(0)
    const [expandedActivityId, setExpandedActivityId] = createSignal<string>()
-@@ -66,6 +67,9 @@
+@@ -58,14 +59,15 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
+   const modelLabel = createMemo(() => {
+     const msgs = data.session.message.list(props.sessionID)
+     for (let i = msgs.length - 1; i >= 0; i--) {
+-      const m = msgs[i] as { role?: string; model?: { modelID?: string; providerID?: string } }
+-      if (m?.role === "assistant" && m.model?.modelID) {
+-        return m.model.providerID ? `${m.model.modelID} (${m.model.providerID})` : m.model.modelID
+-      }
++      const m = msgs[i]
++      if (m?.type === "assistant") return `${m.model.id} (${m.model.providerID})`
+     }
      return ""
    })
  
 +  const sessionMessages = createMemo(() => data.session.message.list(props.sessionID))
-+  const stepNow = createMemo(() => currentStep(sessionMessages()))
++  const stepNow = createMemo(() => currentStep(sessionMessages(), data.session.status(props.sessionID) === "running"))
 +  const filesChanged = createMemo(() => changedFiles(sessionMessages(), session()?.revert?.messageID))
    const filteredAttachments = createMemo(() => {
      if (!workspace) return []
      const q = workspace.state.searchQuery.trim().toLowerCase()
-@@ -237,36 +241,71 @@
+@@ -237,36 +239,72 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
              {/* ── OVERVIEW (Main Sidebar default) ───────────────────────────── */}
              <Match when={!workspace || workspace.state.sidebarView === "overview"}>
                <box flexShrink={0} gap={1} paddingRight={1}>
@@ -365,8 +419,9 @@
 +                        <For each={filesChanged().slice(0, 6)}>
 +                          {(file) => (
 +                            <box flexDirection="row" gap={1}>
-+                              <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
-+                                {file.path}
++                              <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme.text.base}>
++                                {file.path.split(/[\\/]/).pop()}
++                                <span style={{ fg: theme.text.muted }}> {file.path.split(/[\\/]/).slice(-2, -1)[0]}</span>
 +                              </text>
 +                              <Show when={file.added > 0}>
 +                                <text flexShrink={0} fg={theme.text.feedback.success.base}>+{file.added}</text>
@@ -396,7 +451,7 @@
                  {/* Attachments section (latest 3 + pinned first) */}
                  <Show when={workspace}>
                    {(ws) => {
-@@ -334,8 +373,7 @@
+@@ -334,8 +372,7 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
                                        </text>
                                        <text
                                          fg={active() ? theme.text.feedback.info.base : theme.text.base}
@@ -406,7 +461,25 @@
                                          flexGrow={1}
                                        >
                                          {item.record.title}
-@@ -449,6 +487,7 @@
+@@ -412,16 +449,8 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
+                                       {activityIcon(item.status)}
+                                     </text>
+                                     <text fg={theme.text.base} wrapMode="none" truncate flexGrow={1}>
+-                                      {item.tool}
+-                                      <Show when={!compact() && item.summary}>
+-                                        <span style={{ fg: theme.text.muted }}> {item.summary}</span>
+-                                      </Show>
++                                      {item.label}
+                                     </text>
+-                                    <Show when={!compact() && item.timestamp}>
+-                                      <text fg={theme.text.muted} flexShrink={0}>
+-                                        {formatClock(item.timestamp)}
+-                                      </text>
+-                                    </Show>
+                                   </box>
+                                 )}
+                               </For>
+@@ -449,6 +478,7 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
                    </box>
                    <Show when={connectionsOpen()}>
                      <box paddingLeft={1} gap={1}>
@@ -414,9 +487,21 @@
                        <Slot path="sidebar.content" input={{ sessionID: props.sessionID }} />
                      </box>
                    </Show>
+@@ -606,7 +636,7 @@ export function Sidebar(props: { sessionID: string; width?: number; onToggleSide
+                                     {activityIcon(item.status)}
+                                   </text>
+                                   <text fg={theme.text.base} wrapMode="none" truncate flexGrow={1}>
+-                                    {item.tool}
++                                    {item.label}
+                                   </text>
+                                   <Show when={item.timestamp}>
+                                     <text fg={theme.text.muted} flexShrink={0}>
+diff --git a/packages/tui/src/util/session-work.ts b/packages/tui/src/util/session-work.ts
+new file mode 100644
+index 00000000..67ff4948
 --- /dev/null
 +++ b/packages/tui/src/util/session-work.ts
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,96 @@
 +import type { SessionMessageInfo } from "@opencode/client"
 +import { toolCategory, toolLabel } from "./tool-label"
 +
@@ -481,34 +566,27 @@
 +}
 +
 +/** What HARVIS is doing now, from the last assistant step. */
-+export function currentStep(messages: ReadonlyArray<SessionMessageInfo>): { label: string; running: boolean } {
++export function currentStep(
++  messages: ReadonlyArray<SessionMessageInfo>,
++  busy: boolean,
++): { label: string; running: boolean } {
 +  for (let i = messages.length - 1; i >= 0; i--) {
 +    const message = messages[i]
 +    if (!message) continue
-+    if (message.type === "user") return { label: "Waiting for reply", running: true }
++    if (message.type === "user") break
 +    if (message.type !== "assistant") continue
-+    const parts = message.content
-+    for (let j = parts.length - 1; j >= 0; j--) {
-+      const part = parts[j]
-+      if (!part) continue
-+      if (part.type === "tool") {
-+        const status = part.state?.status
-+        const input = inputOf(part)
-+        const label = toolLabel(part.name, input)
-+        if (status === "running" || status === "streaming") return { label, running: true }
-+        if (status === "error") return { label: `Failed: ${label}`, running: false }
-+        return { label: "Idle", running: false }
-+      }
-+      if (part.type === "reasoning" && message.time.completed === undefined) {
-+        return { label: "Thinking", running: true }
-+      }
-+      if (part.type === "text" && message.time.completed === undefined) {
-+        return { label: "Writing reply", running: true }
-+      }
++    const part = message.content[message.content.length - 1]
++    if (part?.type === "tool") {
++      const status = part.state?.status
++      const label = toolLabel(part.name, inputOf(part))
++      if (busy && (status === "running" || status === "streaming")) return { label, running: true }
++      if (status === "error" && !busy) return { label: `Failed: ${label}`, running: false }
 +    }
-+    return { label: message.time.completed === undefined ? "Thinking" : "Idle", running: message.time.completed === undefined }
++    if (!busy) return { label: "Idle", running: false }
++    if (part?.type === "text" && message.time.completed === undefined) return { label: "Writing reply", running: true }
++    return { label: "Thinking", running: true }
 +  }
-+  return { label: "Idle", running: false }
++  return busy ? { label: "Waiting for reply", running: true } : { label: "Idle", running: false }
 +}
 +
 +/** True when a message holds an error worth jumping to. */
@@ -520,6 +598,9 @@
 +  if (message.type === "idle") return Boolean(message.error)
 +  return false
 +}
+diff --git a/packages/tui/src/util/tool-expand.ts b/packages/tui/src/util/tool-expand.ts
+new file mode 100644
+index 00000000..959af463
 --- /dev/null
 +++ b/packages/tui/src/util/tool-expand.ts
 @@ -0,0 +1,4 @@
@@ -527,6 +608,9 @@
 +
 +/** Shared expand/collapse switch for tool cards, driven by a keyboard command. */
 +export const [toolExpanded, setToolExpanded] = createSignal<boolean | null>(null)
+diff --git a/packages/tui/src/util/tool-label.ts b/packages/tui/src/util/tool-label.ts
+new file mode 100644
+index 00000000..6e7c6eee
 --- /dev/null
 +++ b/packages/tui/src/util/tool-label.ts
 @@ -0,0 +1,210 @@
