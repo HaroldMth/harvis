@@ -45,6 +45,8 @@ cd "$SRC_DIR"
 if [ "${1:-}" = "--clean" ]; then
   log "discarding local source edits"
   git checkout -- .
+  # Patches add new files; left behind, they stop the patches applying again.
+  git clean -fdq -- packages
 fi
 
 CURRENT="$(git rev-parse HEAD 2>/dev/null || echo none)"
