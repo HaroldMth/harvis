@@ -1,0 +1,742 @@
+--- a/packages/plugin/src/tui/context.ts
++++ b/packages/plugin/src/tui/context.ts
+@@ -203,6 +203,9 @@
+   readonly "session.composer.top": { readonly sessionID: string }
+   readonly "session.panel": PanelInput
+   readonly "sidebar.content": { readonly sessionID: string }
++  readonly "sidebar.plan": { readonly sessionID: string }
++  readonly "sidebar.context": { readonly sessionID: string }
++  readonly "sidebar.connections": { readonly sessionID: string }
+   readonly "sidebar.footer": { readonly sessionID: string }
+ }
+ export type SlotPath = keyof SlotMap
+--- a/packages/tui/src/config/keybind.ts
++++ b/packages/tui/src/config/keybind.ts
+@@ -194,6 +194,9 @@
+   "session.message.user.previous": keybind("none", "Navigate to previous user message"),
+   "session.messages_last_user": keybind("alt+end", "Navigate to last user message"),
+   "messages.copy": keybind("<leader>y", "Copy message"),
++  "messages.next_error": keybind("<leader>e", "Jump to next error"),
++  "messages.toggle_tool": keybind("<leader>t", "Toggle tool details"),
++  "messages.copy_tool": keybind("<leader>o", "Copy last tool output"),
+   "session.undo": keybind("<leader>u", "Undo message"),
+   "session.redo": keybind("<leader>r", "Redo message"),
+   "session.toggle.thinking": keybind("none", "Toggle thinking blocks visibility"),
+--- a/packages/tui/src/feature-plugins/sidebar/context.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/context.tsx
+@@ -45,7 +45,7 @@
+   id: "opencode.sidebar.context",
+   setup(context) {
+     context.ui.slot({
+-      append: "sidebar.content",
++      append: "sidebar.context",
+       render: (props) => <SidebarContext context={context} sessionID={props.sessionID} />,
+     })
+   },
+--- a/packages/tui/src/feature-plugins/sidebar/mcp.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+@@ -96,7 +96,7 @@
+   id: "opencode.sidebar.mcp",
+   setup(context) {
+     context.ui.slot({
+-      append: "sidebar.content",
++      append: "sidebar.connections",
+       render: (props) => <SidebarMcp context={context} sessionID={props.sessionID} />,
+     })
+   },
+--- a/packages/tui/src/feature-plugins/sidebar/todo.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/todo.tsx
+@@ -51,7 +51,7 @@
+   id: "opencode.sidebar.todo",
+   setup(context) {
+     context.ui.slot({
+-      append: "sidebar.content",
++      append: "sidebar.plan",
+       render: (props) => <SidebarTodo context={context} sessionID={props.sessionID} />,
+     })
+   },
+--- a/packages/tui/src/routes/session/group-view.tsx
++++ b/packages/tui/src/routes/session/group-view.tsx
+@@ -7,13 +7,13 @@
+ import { AttachmentCard } from "../../component/attachment-card"
+ import { SplitBorder } from "../../ui/border"
+ import { extractToolAttachments, type AttachmentRecord } from "../../util/attachment"
+-import { toolDisplayContent } from "../../util/tool-display"
++import { groupedToolLabel, toolCategory, type ToolCategory } from "../../util/tool-label"
+ import { Locale } from "../../util/locale"
+ import { EntryAnchor, GroupAnchor, visitEntries } from "./anchor-view"
+ import { groupID } from "./anchors"
+ import { instructionPaths, type PartRef, type SessionEntry, type SessionGroup, type SessionNode } from "./grouping/session"
+ import { summarizeActivity } from "./activity-summary"
+-import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./message-parts"
++import { InlineToolRow, ReasoningBody, reasoningContent } from "./message-parts"
+ import { use } from "./render-context"
+ import { resolvePart } from "./rows"
+ import { useRichMedia } from "../../config/flag"
+@@ -110,17 +110,14 @@
+       ? props.completed
+       : props.completed || (tools().length > 0 && tools().every((tool) => tool.part.time.completed !== undefined))
+   const label = createMemo(() => {
+-    const counts = tools().reduce<Record<string, number>>((result, item) => {
+-      const tool = toolDisplay(item.part.name)
+-      const name =
+-        tool === "grep" || tool === "glob" || tool === "websearch" ? "search" : tool === "webfetch" ? "fetch" : tool
+-      result[name] = (result[name] ?? 0) + 1
+-      return result
+-    }, {})
+-    const names = Object.entries(counts).map(
+-      ([name, count]) =>
+-        `${count} ${count === 1 ? name : name === "search" || name === "fetch" ? `${name}es` : `${name}s`}`,
+-    )
++    const counts = new Map<ToolCategory, number>()
++    for (const item of tools()) {
++      const state = item.part.state as { input?: unknown }
++      const input = state.input && typeof state.input === "object" && !Array.isArray(state.input) ? (state.input as Record<string, unknown>) : {}
++      const category = toolCategory(item.part.name, input)
++      counts.set(category, (counts.get(category) ?? 0) + 1)
++    }
++    const names = [...counts.entries()].map(([category, count]) => groupedToolLabel(category, count))
+     return `${completed() ? "Explored" : "Exploring"}: ${names.join(", ")}`
+   })
+   const toggle = () => disclosure.toggle()
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -48,7 +48,6 @@
+   executeCalls,
+   executeCallSummary,
+   finiteNumber,
+-  primitiveInputSummary,
+   toolDisplayContent,
+   toolDisplayMetadata,
+   type ExecuteCall,
+@@ -56,6 +55,9 @@
+ import { DialogExecute } from "./dialog-execute"
+ import { AttachmentCard } from "../../component/attachment-card"
+ import { extractToolAttachments, splitAttachment } from "../../util/attachment"
++import { toolLabel } from "../../util/tool-label"
++import { messageHasError } from "../../util/session-work"
++import { toolExpanded, setToolExpanded } from "../../util/tool-expand"
+ import { RetryProvider } from "../../component/retry-provider"
+ import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
+ import { useClient } from "../../context/client"
+@@ -1638,6 +1640,60 @@
+     },
+   ])
+ 
++  let errorCursor = -1
++  baseAndUnfocusedCommands.push(
++    {
++      title: "Jump to next error",
++      id: "messages.next_error",
++      group: "Session",
++      palette: undefined,
++      run: () => {
++        const errors = messagesBeforeRevert().filter(messageHasError)
++        if (errors.length === 0) {
++          toast.show({ message: "No errors in this session", variant: "info" })
++          dialog.clear()
++          return
++        }
++        errorCursor = (errorCursor + 1) % errors.length
++        const next = errors[errorCursor]
++        if (next) jumpToMessage(next.id)
++        dialog.clear()
++      },
++    },
++    {
++      title: "Toggle tool details",
++      id: "messages.toggle_tool",
++      group: "Session",
++      palette: undefined,
++      run: () => {
++        setToolExpanded((value) => value !== true)
++        dialog.clear()
++      },
++    },
++    {
++      title: "Copy last tool output",
++      id: "messages.copy_tool",
++      group: "Session",
++      palette: undefined,
++      run: () => {
++        const message = messagesBeforeRevert().findLast((msg) => msg.type === "assistant")
++        const part = message?.type === "assistant"
++          ? message.content.findLast((item) => item.type === "tool" && item.state.status !== "streaming" && item.state.status !== "running")
++          : undefined
++        const text = part?.type === "tool" ? toolDisplayContent(part.state).flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n").trim() : ""
++        if (!text) {
++          toast.show({ message: "No tool output found", variant: "error" })
++          dialog.clear()
++          return
++        }
++        clipboard
++          .write(text)
++          .then(() => toast.show({ message: "Tool output copied", variant: "success" }))
++          .catch(() => toast.show({ message: "Failed to copy tool output", variant: "error" }))
++        dialog.clear()
++      },
++    },
++  )
+   const commands = createMemo(() =>
+     [...globalCommands, ...baseAndUnfocusedCommands, ...baseCommands()].map(
+       (command) =>
+@@ -3017,12 +3073,21 @@
+ }
+ function GenericTool(props: ToolProps) {
+   const theme = useTheme()
++  const clipboard = useClipboard()
++  const toast = useToast()
+   const parsed = createMemo(() => splitAttachment(stripAnsi(props.output?.trim() ?? "")))
+   const attachments = createMemo(() => extractToolAttachments(props.part.state))
++  const subCalls = createMemo(() =>
++    executeCalls(props.metadata.toolCalls).map((call) => toolLabel(call.tool, call.input ?? {})),
++  )
++  const label = createMemo(() => toolLabel(props.tool, props.input, subCalls()))
+   const output = createMemo(() => parsed().text)
+   const input = createMemo(() => Object.entries(props.input))
+-  const [expanded, setExpanded] = createSignal(false)
+-  const expandable = createMemo(() => input().length > 0 || output().length > 0)
++  const [localExpanded, setLocalExpanded] = createSignal<boolean | null>(null)
++  const expanded = () => localExpanded() ?? toolExpanded() ?? false
++  const setExpanded = (value: boolean | ((prev: boolean) => boolean)) =>
++    setLocalExpanded(typeof value === "function" ? (prev) => value(prev ?? expanded()) : value)
++  const expandable = createMemo(() => input().length > 0 || output().length > 0 || subCalls().length > 0)
+   const loading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
+ 
+   return (
+@@ -3031,15 +3096,21 @@
+       <InlineTool
+         icon={props.part.state.status === "error" ? "✗" : "✓"}
+         complete={props.part.state.status === "completed"}
+-        pending={props.tool}
++        pending={label()}
+         spinner={loading()}
+         part={props.part}
+         onClick={expandable() ? () => setExpanded((value) => !value) : undefined}
+       >
+-        {genericToolSummary(props.tool, props.input)}
++        {label()}
+       </InlineTool>
+       <Show when={expanded()}>
+         <box paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
++          <Show when={subCalls().length > 0}>
++            <box flexDirection="row" gap={1}>
++              <text flexShrink={0} fg={theme.text.muted}>sub-calls:</text>
++              <text flexGrow={1} wrapMode="word" fg={theme.text.base}>{subCalls().join(", ")}</text>
++            </box>
++          </Show>
+           <For each={input()}>
+             {([key, value]) => (
+               <box flexDirection="row">
+@@ -3064,6 +3135,22 @@
+               </box>
+             )}
+           </Show>
++          <Show when={output()}>
++            {(value) => (
++              <text
++                fg={theme.text.feedback.info.base}
++                onMouseUp={(event: MouseEvent) => {
++                  event.stopPropagation()
++                  void clipboard
++                    .write(value())
++                    .then(() => toast.show({ message: "Tool output copied", variant: "success" }))
++                    .catch(() => toast.show({ message: "Failed to copy tool output", variant: "error" }))
++                }}
++              >
++                copy output
++              </text>
++            )}
++          </Show>
+         </box>
+       </Show>
+     </>
+@@ -3071,8 +3158,7 @@
+ }
+ 
+ export function genericToolSummary(tool: string, input: Record<string, unknown>) {
+-  const args = primitiveInputSummary(input).replace(/\s+/g, " ")
+-  return `${tool}${args ? ` ${args}` : ""}`
++  return toolLabel(tool, input)
+ }
+ 
+ function useToolPermission(part: () => SessionMessageAssistantTool | undefined) {
+@@ -3319,7 +3405,10 @@
+   })
+   const isRunning = createMemo(() => props.status === "running" || backgroundRunning())
+   const workdir = createMemo(() => pathFormatter.format(props.workdir))
+-  const [expanded, setExpanded] = createSignal(false)
++  const [localExpanded, setLocalExpanded] = createSignal<boolean | null>(null)
++  const expanded = () => localExpanded() ?? toolExpanded() ?? false
++  const setExpanded = (value: boolean | ((prev: boolean) => boolean)) =>
++    setLocalExpanded(typeof value === "function" ? (prev) => value(prev ?? expanded()) : value)
+   const [backgroundOutput, setBackgroundOutput] = createSignal("")
+   const [outputTruncated, setOutputTruncated] = createSignal(false)
+   let loading = false
+--- a/packages/tui/src/routes/session/sidebar.tsx
++++ b/packages/tui/src/routes/session/sidebar.tsx
+@@ -18,6 +18,7 @@
+ import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+ import "../../component/title-shimmer"
+ import { getScrollAcceleration } from "../../util/scroll"
++import { changedFiles, currentStep } from "../../util/session-work"
+ import { SESSION_SIDEBAR_WIDTH } from "../../ui/layout"
+ 
+ const FILTER_TABS: Array<{ id: AttachmentFilter; label: string }> = [
+@@ -47,9 +48,9 @@
+   const compact = () => sidebarWidth() <= 30
+ 
+   const [overviewOpen, setOverviewOpen] = createSignal(true)
+-  const [attachmentsOpen, setAttachmentsOpen] = createSignal(true)
+-  const [activityOpen, setActivityOpen] = createSignal(true)
+-  const [connectionsOpen, setConnectionsOpen] = createSignal(true)
++  const [attachmentsOpen, setAttachmentsOpen] = createSignal(false)
++  const [activityOpen, setActivityOpen] = createSignal(false)
++  const [connectionsOpen, setConnectionsOpen] = createSignal(false)
+   const [attIndex, setAttIndex] = createSignal(0)
+   const [actIndex, setActIndex] = createSignal(0)
+   const [expandedActivityId, setExpandedActivityId] = createSignal<string>()
+@@ -66,6 +67,9 @@
+     return ""
+   })
+ 
++  const sessionMessages = createMemo(() => data.session.message.list(props.sessionID))
++  const stepNow = createMemo(() => currentStep(sessionMessages()))
++  const filesChanged = createMemo(() => changedFiles(sessionMessages(), session()?.revert?.messageID))
+   const filteredAttachments = createMemo(() => {
+     if (!workspace) return []
+     const q = workspace.state.searchQuery.trim().toLowerCase()
+@@ -237,36 +241,71 @@
+             {/* ── OVERVIEW (Main Sidebar default) ───────────────────────────── */}
+             <Match when={!workspace || workspace.state.sidebarView === "overview"}>
+               <box flexShrink={0} gap={1} paddingRight={1}>
+-                {/* Overview section */}
++                {/* Current step first */}
+                 <box>
+-                  <box
+-                    flexDirection="row"
+-                    gap={1}
+-                    onMouseDown={() => setOverviewOpen((v) => !v)}
++                  <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
++                    Current step
++                  </text>
++                  <text
++                    fg={stepNow().running ? theme.text.feedback.warning.base : theme.text.muted}
++                    wrapMode="word"
+                   >
++                    {stepNow().label}
++                  </text>
++                </box>
++
++                {/* Plan checklist, then changed files */}
++                <Slot path="sidebar.plan" input={{ sessionID: props.sessionID }} />
++
++                <box>
++                  <box flexDirection="row" gap={1} onMouseDown={() => setOverviewOpen((v) => !v)}>
+                     <text fg={theme.text.muted}>
+                       {overviewOpen() ? WORKSPACE_ICONS.expand : WORKSPACE_ICONS.collapse}
+                     </text>
+                     <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+-                      Overview
++                      Changed files
++                      <Show when={filesChanged().length > 0}>
++                        <span style={{ fg: theme.text.muted }}> ({filesChanged().length})</span>
++                      </Show>
+                     </text>
+                   </box>
+                   <Show when={overviewOpen()}>
+-                    <box paddingLeft={1} gap={0}>
+-                      <Show when={modelLabel()}>
+-                        {(lbl) => (
+-                          <text fg={theme.text.muted} wrapMode="none" truncate>
+-                            {lbl()}
+-                          </text>
+-                        )}
+-                      </Show>
+-                      <text fg={theme.text.muted} wrapMode="none" truncate>
+-                        {data.session.message.list(props.sessionID).length} messages
+-                      </text>
+-                    </box>
++                    <Show
++                      when={filesChanged().length > 0}
++                      fallback={<text fg={theme.text.muted} paddingLeft={1}>No file changes yet</text>}
++                    >
++                      <box paddingLeft={1} gap={0}>
++                        <For each={filesChanged().slice(0, 6)}>
++                          {(file) => (
++                            <box flexDirection="row" gap={1}>
++                              <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
++                                {file.path}
++                              </text>
++                              <Show when={file.added > 0}>
++                                <text flexShrink={0} fg={theme.text.feedback.success.base}>+{file.added}</text>
++                              </Show>
++                              <Show when={file.removed > 0}>
++                                <text flexShrink={0} fg={theme.text.feedback.error.base}>−{file.removed}</text>
++                              </Show>
++                            </box>
++                          )}
++                        </For>
++                      </box>
++                    </Show>
+                   </Show>
+                 </box>
+ 
++                {/* Context, then model */}
++                <Slot path="sidebar.context" input={{ sessionID: props.sessionID }} />
++                <Show when={modelLabel()}>
++                  {(lbl) => (
++                    <box>
++                      <text fg={theme.text.base} attributes={TextAttributes.BOLD}>Model</text>
++                      <text fg={theme.text.muted} wrapMode="word">{lbl()}</text>
++                    </box>
++                  )}
++                </Show>
++
+                 {/* Attachments section (latest 3 + pinned first) */}
+                 <Show when={workspace}>
+                   {(ws) => {
+@@ -334,8 +373,7 @@
+                                       </text>
+                                       <text
+                                         fg={active() ? theme.text.feedback.info.base : theme.text.base}
+-                                        wrapMode="none"
+-                                        truncate
++                                        wrapMode="word"
+                                         flexGrow={1}
+                                       >
+                                         {item.record.title}
+@@ -449,6 +487,7 @@
+                   </box>
+                   <Show when={connectionsOpen()}>
+                     <box paddingLeft={1} gap={1}>
++                      <Slot path="sidebar.connections" input={{ sessionID: props.sessionID }} />
+                       <Slot path="sidebar.content" input={{ sessionID: props.sessionID }} />
+                     </box>
+                   </Show>
+--- /dev/null
++++ b/packages/tui/src/util/session-work.ts
+@@ -0,0 +1,103 @@
++import type { SessionMessageInfo } from "@opencode/client"
++import { toolCategory, toolLabel } from "./tool-label"
++
++export type ChangedFile = { path: string; added: number; removed: number }
++
++function inputOf(part: { state?: unknown }): Record<string, unknown> {
++  const state = part.state as { input?: unknown } | undefined
++  const input = state?.input
++  return input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
++}
++
++function lines(value: unknown) {
++  return typeof value === "string" && value.length > 0 ? value.replace(/\r/g, "").split("\n") : []
++}
++
++function counts(name: string, input: Record<string, unknown>) {
++  const n = name.toLowerCase().split(".").pop() ?? name.toLowerCase()
++  if (n === "edit" || n === "edit_file" || (n === "file_op" && String(input.action ?? input.op ?? "").toLowerCase().includes("edit"))) {
++    const before = lines(input.oldString ?? input.old_string ?? input.old)
++    const after = lines(input.newString ?? input.new_string ?? input.new)
++    return { added: after.length, removed: before.length }
++  }
++  if (n === "write" || n === "write_file" || (n === "file_op" && String(input.action ?? input.op ?? "").toLowerCase().includes("write"))) {
++    return { added: lines(input.content).length, removed: 0 }
++  }
++  if (n === "apply_patch" || n === "patch") {
++    const patch = String(input.patchText ?? input.patch ?? "")
++    const rows = patch.split("\n")
++    return {
++      added: rows.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length,
++      removed: rows.filter((l) => l.startsWith("-") && !l.startsWith("---")).length,
++    }
++  }
++  return { added: 0, removed: 0 }
++}
++
++function boundarySlice(messages: ReadonlyArray<SessionMessageInfo>, boundary?: string) {
++  if (!boundary) return messages
++  const index = messages.findIndex((m) => m.id === boundary)
++  return index === -1 ? messages : messages.slice(0, index)
++}
++
++/** Files changed by tool calls in this session, in order, deduplicated by path. */
++export function changedFiles(messages: ReadonlyArray<SessionMessageInfo>, boundary?: string): ChangedFile[] {
++  const out = new Map<string, ChangedFile>()
++  for (const message of boundarySlice(messages, boundary)) {
++    if (message.type !== "assistant") continue
++    for (const part of message.content) {
++      if (part.type !== "tool") continue
++      const input = inputOf(part)
++      const category = toolCategory(part.name, input)
++      const pathValue = input.filePath ?? input.file_path ?? input.path ?? input.target
++      if (category !== "edit" || typeof pathValue !== "string" || !pathValue.trim()) continue
++      const delta = counts(part.name, input)
++      const current = out.get(pathValue) ?? { path: pathValue, added: 0, removed: 0 }
++      current.added += delta.added
++      current.removed += delta.removed
++      out.set(pathValue, current)
++    }
++  }
++  return [...out.values()]
++}
++
++/** What HARVIS is doing now, from the last assistant step. */
++export function currentStep(messages: ReadonlyArray<SessionMessageInfo>): { label: string; running: boolean } {
++  for (let i = messages.length - 1; i >= 0; i--) {
++    const message = messages[i]
++    if (!message) continue
++    if (message.type === "user") return { label: "Waiting for reply", running: true }
++    if (message.type !== "assistant") continue
++    const parts = message.content
++    for (let j = parts.length - 1; j >= 0; j--) {
++      const part = parts[j]
++      if (!part) continue
++      if (part.type === "tool") {
++        const status = part.state?.status
++        const input = inputOf(part)
++        const label = toolLabel(part.name, input)
++        if (status === "running" || status === "streaming") return { label, running: true }
++        if (status === "error") return { label: `Failed: ${label}`, running: false }
++        return { label: "Idle", running: false }
++      }
++      if (part.type === "reasoning" && message.time.completed === undefined) {
++        return { label: "Thinking", running: true }
++      }
++      if (part.type === "text" && message.time.completed === undefined) {
++        return { label: "Writing reply", running: true }
++      }
++    }
++    return { label: message.time.completed === undefined ? "Thinking" : "Idle", running: message.time.completed === undefined }
++  }
++  return { label: "Idle", running: false }
++}
++
++/** True when a message holds an error worth jumping to. */
++export function messageHasError(message: SessionMessageInfo): boolean {
++  if (message.type === "assistant") {
++    if (message.error) return true
++    return message.content.some((part) => part.type === "tool" && part.state?.status === "error")
++  }
++  if (message.type === "idle") return Boolean(message.error)
++  return false
++}
+--- /dev/null
++++ b/packages/tui/src/util/tool-expand.ts
+@@ -0,0 +1,4 @@
++import { createSignal } from "solid-js"
++
++/** Shared expand/collapse switch for tool cards, driven by a keyboard command. */
++export const [toolExpanded, setToolExpanded] = createSignal<boolean | null>(null)
+--- /dev/null
++++ b/packages/tui/src/util/tool-label.ts
+@@ -0,0 +1,210 @@
++/** Plain labels for tool calls, shown in the TUI in the same words as mobile. */
++
++export type ToolCategory = "read" | "edit" | "shell" | "web" | "image" | "media" | "plan" | "other"
++
++function base(path: string) {
++  const clean = path.trim().replace(/[\\/]+$/, "")
++  const i = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"))
++  return i < 0 ? clean : clean.slice(i + 1)
++}
++
++function short(value: unknown, max = 44) {
++  const one = String(value ?? "").trim().replace(/\s+/g, " ")
++  return one.length > max ? `${one.slice(0, max - 1)}…` : one
++}
++
++function first(input: Record<string, unknown>, keys: readonly string[]) {
++  for (const key of keys) {
++    const value = input[key]
++    if (typeof value === "string" && value.trim()) return value
++    if (value !== undefined && value !== null && typeof value !== "string") return value
++  }
++  return undefined
++}
++
++export function toolCategory(name: string, input: Record<string, unknown> = {}): ToolCategory {
++  const n = name.toLowerCase().split(".").pop() ?? name.toLowerCase()
++  if (n === "file_op") {
++    const op = String(input.action ?? input.op ?? "read").toLowerCase()
++    return op.includes("write") || op.includes("edit") || op.includes("move") || op.includes("delete") ? "edit" : "read"
++  }
++  if (["read", "read_file", "list_dir", "grep", "glob", "glob_files", "find"].includes(n)) return "read"
++  if (["edit", "write", "apply_patch", "edit_file", "write_file", "patch"].includes(n)) return "edit"
++  if (["bash", "shell_exec", "shell", "run_tests", "execute"].includes(n)) return "shell"
++  if (["webfetch", "websearch", "web_search", "fetch_url", "browser_fetch", "open_url"].includes(n)) return "web"
++  if (["screenshot", "screenshot_and_analyze", "analyze_image", "vdesk_screenshot", "desktop_look"].includes(n)) return "image"
++  if (["play_song", "media_control", "volume_control", "brightness_control"].includes(n)) return "media"
++  if (["todowrite", "todo", "update_task", "harvis_create_plan", "finish"].includes(n)) return "plan"
++  return "other"
++}
++
++export function toolLabel(name: string, input: Record<string, unknown> = {}, subCalls: readonly string[] = []): string {
++  const raw = name.toLowerCase()
++  const n = raw.split(".").pop() ?? raw
++  const path = first(input, ["filePath", "file_path", "path", "target"])
++  const cmd = first(input, ["command", "cmd", "script"])
++  const pathText = typeof path === "string" && path.trim() ? path : undefined
++  const cmdText = typeof cmd === "string" && cmd.trim() ? cmd : undefined
++
++  if (subCalls.length > 0) {
++    return `Used ${subCalls.length} tool${subCalls.length === 1 ? "" : "s"}: ${subCalls.slice(0, 3).join(", ")}`
++  }
++
++  switch (n) {
++    case "read":
++    case "read_file":
++      return pathText ? `Read ${base(pathText)}` : "Read file"
++    case "file_op": {
++      const op = String(input.action ?? input.op ?? "read").toLowerCase()
++      if (op.includes("write")) return pathText ? `Wrote ${base(pathText)}` : "Wrote file"
++      if (op.includes("move")) return pathText ? `Moved ${base(pathText)}` : "Moved file"
++      if (op.includes("delete")) return pathText ? `Deleted ${base(pathText)}` : "Deleted file"
++      if (op.includes("edit")) return pathText ? `Edited ${base(pathText)}` : "Edited file"
++      return pathText ? `Read ${base(pathText)}` : "Read file"
++    }
++    case "bash":
++    case "shell":
++    case "shell_exec":
++      return cmdText ? `Ran ${short(cmdText)}` : "Ran shell command"
++    case "run_tests":
++      return cmdText ? `Ran tests: ${short(cmdText)}` : "Ran tests"
++    case "execute":
++      return cmdText ? `Ran script ${short(cmdText)}` : "Ran script"
++    case "edit":
++    case "edit_file":
++      return pathText ? `Edited ${base(pathText)}` : "Edited file"
++    case "write":
++    case "write_file":
++      return pathText ? `Wrote ${base(pathText)}` : "Wrote file"
++    case "apply_patch":
++    case "patch":
++      return "Applied patch"
++    case "grep":
++      return first(input, ["pattern", "query"]) ? `Searched ${short(first(input, ["pattern", "query"]), 34)}` : "Searched files"
++    case "glob":
++    case "glob_files":
++    case "find":
++      return first(input, ["pattern", "query", "path"]) ? `Searched ${short(first(input, ["pattern", "query", "path"]), 34)}` : "Searched files"
++    case "list_dir":
++      return pathText ? `Listed ${base(pathText)}` : "Listed files"
++    case "webfetch":
++    case "fetch_url":
++      return first(input, ["url"]) ? `Fetched ${short(first(input, ["url"]), 38)}` : "Fetched page"
++    case "browser_fetch":
++      return first(input, ["url"]) ? `Browsed ${short(first(input, ["url"]), 38)}` : "Browsed page"
++    case "websearch":
++    case "web_search":
++      return first(input, ["query", "q"]) ? `Searched web: ${short(first(input, ["query", "q"]), 34)}` : "Searched web"
++    case "open_url":
++      return first(input, ["url"]) ? `Opened ${short(first(input, ["url"]), 38)}` : "Opened URL"
++    case "task":
++    case "spawn_subagent":
++      return first(input, ["agent", "name", "description"]) ? `Subagent ${short(first(input, ["agent", "name", "description"]), 28)}` : "Ran subagent"
++    case "todowrite":
++    case "todo":
++    case "update_task":
++      return "Updated plan"
++    case "harvis_create_plan":
++      return "Created plan"
++    case "finish":
++      return "Finished task"
++    case "screenshot":
++    case "vdesk_screenshot":
++      return "Took screenshot"
++    case "screenshot_and_analyze":
++      return "Looked at screen"
++    case "analyze_image":
++      return "Analyzed image"
++    case "desktop_look":
++      return "Looked at desktop"
++    case "desktop_aim":
++    case "desktop_click":
++    case "desktop_click_text":
++    case "desktop_click_icon":
++    case "desktop_click_element":
++      return "Clicked on desktop"
++    case "desktop_type":
++      return "Typed on desktop"
++    case "desktop_press_keys":
++      return "Pressed keys on desktop"
++    case "desktop_focus":
++      return "Focused window"
++    case "desktop_scroll":
++      return "Scrolled desktop"
++    case "desktop_find":
++    case "desktop_locate_text":
++      return "Found text on screen"
++    case "desktop_screen_info":
++      return "Read screen info"
++    case "open_app":
++      return first(input, ["name", "app"]) ? `Opened ${short(first(input, ["name", "app"]), 28)}` : "Opened app"
++    case "close_app":
++      return first(input, ["name", "app"]) ? `Closed ${short(first(input, ["name", "app"]), 28)}` : "Closed app"
++    case "play_song":
++      return first(input, ["query", "song", "title"]) ? `Played ${short(first(input, ["query", "song", "title"]), 32)}` : "Played music"
++    case "media_control":
++      return first(input, ["action", "command"]) ? `Media ${short(first(input, ["action", "command"]), 18)}` : "Controlled media"
++    case "volume_control":
++      return first(input, ["action", "command"]) ? `Volume ${short(first(input, ["action", "command"]), 18)}` : "Adjusted volume"
++    case "brightness_control":
++      return first(input, ["action", "command"]) ? `Brightness ${short(first(input, ["action", "command"]), 18)}` : "Adjusted brightness"
++    case "system_info":
++      return "Checked system info"
++    case "battery_status":
++      return "Checked battery"
++    case "weather":
++      return "Checked weather"
++    case "notify":
++      return "Showed notification"
++    case "timer":
++      return "Used timer"
++    case "clipboard":
++      return "Used clipboard"
++    case "send_telegram":
++    case "send_email":
++      return "Sent message"
++    case "ask_telegram":
++      return "Asked on Telegram"
++    case "check_emails":
++      return "Checked email"
++    case "harvis_send_attachment":
++      return first(input, ["title", "file_path"]) ? `Attached ${short(first(input, ["title", "file_path"]), 32)}` : "Sent attachment"
++    case "mobile_pairing":
++      return "Made pairing code"
++    case "self_improvement_log":
++      return "Wrote self-improvement log"
++    case "session_manager":
++      return "Managed session"
++    case "question":
++      return "Asked a question"
++    case "skill":
++      return "Used skill"
++    case "thought":
++      return "Thought"
++    default:
++      if (n.startsWith("vdesk_")) return `Virtual desktop ${n.slice(6).replaceAll("_", " ")}`
++      return `Used ${name}`
++  }
++}
++
++/** Grouped label for repeated calls, e.g. "Read 6 files". */
++export function groupedToolLabel(category: ToolCategory, count: number): string {
++  switch (category) {
++    case "read":
++      return `Read ${count} file${count === 1 ? "" : "s"}`
++    case "edit":
++      return `Edited ${count} file${count === 1 ? "" : "s"}`
++    case "shell":
++      return `Ran ${count} command${count === 1 ? "" : "s"}`
++    case "web":
++      return `Fetched ${count} page${count === 1 ? "" : "s"}`
++    case "image":
++      return `Took ${count} screenshot${count === 1 ? "" : "s"}`
++    case "media":
++      return `Controlled media ${count} time${count === 1 ? "" : "s"}`
++    case "plan":
++      return `Updated plan ${count} time${count === 1 ? "" : "s"}`
++    case "other":
++      return `Used ${count} tool${count === 1 ? "" : "s"}`
++  }
++}

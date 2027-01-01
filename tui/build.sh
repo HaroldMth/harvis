@@ -10,6 +10,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_FILE="$REPO_ROOT/tui/patches/rebrand-harvis.patch"
 FIX_PATCH="$REPO_ROOT/tui/patches/harvis-runtime-fixes.patch"
+WORKSPACE_PATCH="$REPO_ROOT/tui/patches/harvis-sidebar-workspace.patch"
+SHOW_PATCH="$REPO_ROOT/tui/patches/harvis-show-work.patch"
 SRC_DIR="${HARVIS_TUI_SRC:-$HOME/.harvis/src/opencode}"
 CACHE_CLONE="${HARVIS_TUI_CLONE:-/tmp/opencode-src}"
 UPSTREAM="${HARVIS_TUI_UPSTREAM:-https://github.com/anomalyco/opencode.git}"
@@ -63,8 +65,12 @@ else
 fi
 
 # ── 2b. Install the HARVIS attachment cards ─────────────────────────────────
-log "installing attachment cards"
-"${HARVIS_PYTHON:-python3}" "$REPO_ROOT/tui/patches/apply-attachment-cards.py" "$SRC_DIR"
+if grep -q 'component/attachment-card' "$SRC_DIR/packages/tui/src/routes/session/group-view.tsx" 2>/dev/null; then
+  log "attachment cards already installed"
+else
+  log "installing attachment cards"
+  "${HARVIS_PYTHON:-python3}" "$REPO_ROOT/tui/patches/apply-attachment-cards.py" "$SRC_DIR"
+fi
 
 # ── 2c. Apply HARVIS runtime fixes (PTY errors, upstream errors, reload/update) ─
 if [ -f "$FIX_PATCH" ]; then
@@ -75,6 +81,32 @@ if [ -f "$FIX_PATCH" ]; then
     git apply "$FIX_PATCH"
   else
     die "runtime fixes patch does not apply. Run: bash tui/build.sh --clean"
+  fi
+fi
+
+# ── 2c2. Apply HARVIS workspace and show-work patches ────────────────────────
+# Show-work builds on the workspace sidebar patch, so check the last patch first
+# to keep a second run idempotent.
+if [ -f "$SHOW_PATCH" ] && git apply --reverse --check "$SHOW_PATCH" 2>/dev/null; then
+  log "show-work patch already applied"
+else
+  if [ -f "$WORKSPACE_PATCH" ]; then
+    if git apply --reverse --check "$WORKSPACE_PATCH" 2>/dev/null; then
+      log "workspace sidebar patch already applied"
+    elif git apply --check "$WORKSPACE_PATCH" 2>/dev/null; then
+      log "applying workspace sidebar patch"
+      git apply "$WORKSPACE_PATCH"
+    else
+      die "workspace sidebar patch does not apply. Run: bash tui/build.sh --clean"
+    fi
+  fi
+  if [ -f "$SHOW_PATCH" ]; then
+    if git apply --check "$SHOW_PATCH" 2>/dev/null; then
+      log "applying show-work patch"
+      git apply "$SHOW_PATCH"
+    else
+      die "show-work patch does not apply. Run: bash tui/build.sh --clean"
+    fi
   fi
 fi
 
