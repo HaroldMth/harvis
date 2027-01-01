@@ -366,9 +366,11 @@ def _write_desktop_and_services(want_desktop: bool):
 
 
 def plan(picked, has_tg_token: bool):
-    s = []
+    s = [("Port check", "python3 scripts/check-ports.py", False)]
     if not (ROOT / ".venv").exists():
-        s.append(("Python venv", "python3 -m venv .venv", False))
+        s.append(("Python venv", "python3 -m venv --system-site-packages .venv", False))
+    else:
+        s.append(("Python venv", "sed -i 's/^include-system-site-packages = false/include-system-site-packages = true/' .venv/pyvenv.cfg", False))
     s.append(("Python packages", f"{PY} -m pip install -r requirements.txt", False))
     s.append(
         (

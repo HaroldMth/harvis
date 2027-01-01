@@ -9,6 +9,9 @@ python-telegram-bot
 psutil
 playwright
 Pillow
+# Phone remote view (Linux desktop)
+dbus-fast
+wayland-computer-use
 # PyGObject (the `gi` module, used for AT-SPI desktop inspection) comes from your
 # distro package (e.g. `pacman -S python-gobject`); see the README.
 # Optional wake word: pip install openwakeword

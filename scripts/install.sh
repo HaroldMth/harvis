@@ -31,13 +31,22 @@ warn() { printf '\033[1;33m[harvis-install]\033[0m %s\n' "$*"; }
 log "Repo root: $REPO_ROOT"
 mkdir -p "$INSTALL_BIN" "$LOCAL_BIN" "$TUI_DIR" "$SYSTEMD_DIR" "$APPS_DIR"
 
+# Another account's HARVIS on the same ports would answer this account's phone.
+python3 "$REPO_ROOT/scripts/check-ports.py" || exit 1
+
 # 1. Python venv + dependencies + DB init
+# System site packages: PyGObject (`gi`) and GStreamer come from the distro.
 if [ ! -x "$REPO_ROOT/.venv/bin/python" ]; then
   log "Creating Python virtual environment..."
-  python3 -m venv "$REPO_ROOT/.venv"
+  python3 -m venv --system-site-packages "$REPO_ROOT/.venv"
 fi
+sed -i 's/^include-system-site-packages = false/include-system-site-packages = true/' "$REPO_ROOT/.venv/pyvenv.cfg"
 log "Installing Python dependencies..."
 "$REPO_ROOT/.venv/bin/pip" install -q -r "$REPO_ROOT/requirements.txt"
+if ! "$REPO_ROOT/.venv/bin/python" -c "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None); assert Gst.ElementFactory.find('pipewiresrc') and Gst.ElementFactory.find('jpegenc')" >/dev/null 2>&1; then
+  warn "Phone remote view needs system packages. Arch: sudo pacman -S python-gobject gst-plugin-pipewire gst-plugins-good"
+  warn "Debian/Ubuntu: sudo apt install python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-good"
+fi
 log "Initializing SQLite database..."
 (cd "$REPO_ROOT" && "$REPO_ROOT/.venv/bin/python" -c "from db.store import init_db; init_db(); print('DB OK')")
 
