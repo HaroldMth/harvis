@@ -37,6 +37,16 @@ The terminal interface is a rebranded build of [OpenCode](https://github.com/ano
 
 ## Quickstart
 
+One command (Linux):
+
+```bash
+git clone https://github.com/HaroldMth/harvis.git ~/Harvis && bash ~/Harvis/scripts/install.sh
+```
+
+The phone app is in the [latest release](https://github.com/HaroldMth/harvis/releases/latest).
+
+### Manual setup
+
 ```bash
 git clone https://github.com/HaroldMth/Harvis.git
 cd Harvis
