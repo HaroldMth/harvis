@@ -592,6 +592,9 @@ actions: DesktopActions = DesktopActions()
 
 # ── HTTP layer ────────────────────────────────────────────────────────────────
 
+STREAM_SNDBUF = 128 * 1024
+
+
 class CompanionServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -1059,6 +1062,15 @@ class CompanionHandler(BaseHTTPRequestHandler):
         from brain.virtual_desktop import get_vdesk
         return get_vdesk()
 
+    def _limit_stream_buffer(self) -> None:
+        """Keep only a frame or two queued for a live view.
+
+        The kernel otherwise buffers megabytes on a slow link, and the phone
+        shows the desktop seconds late. With a small buffer the write blocks and
+        the next frame sent is the newest one.
+        """
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_SNDBUF)
+
     def _serve_vdesk_stream(self, query: dict) -> None:
         """MJPEG live view of the isolated virtual desktop."""
         def qint(name: str, default: int, lo: int, hi: int) -> int:
@@ -1076,6 +1088,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             self._send_json(503, {"error": f"Virtual desktop unavailable: {exc}"})
             return
         try:
+            self._limit_stream_buffer()
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=harvisframe")
             self.send_header("Cache-Control", "no-store")
@@ -1150,6 +1163,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             self._send_json(503, {"error": f"Remote view unavailable: {exc}"})
             return
         try:
+            self._limit_stream_buffer()
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=harvisframe")
             self.send_header("Cache-Control", "no-store")

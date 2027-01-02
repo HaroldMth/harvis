@@ -430,7 +430,8 @@ class RemoteDesktop:
             ka = " keepalive-time=500" if keepalive else ""
             desc = (
                 f"pipewiresrc fd={fd} path={self._node_id} do-timestamp=true{ka} ! {rate}"
-                f"videoconvert ! videoscale ! video/x-raw,width={width} ! "
+                # Scale first, so colour conversion runs on the small picture.
+                f"videoscale n-threads=4 ! video/x-raw,width={width} ! videoconvert n-threads=4 ! "
                 f"jpegenc quality={quality} ! appsink name=sink max-buffers=1 drop=true sync=false"
             )
             try:
