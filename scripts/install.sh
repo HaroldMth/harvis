@@ -10,7 +10,7 @@ set -euo pipefail
 #   - Optional interactive .env setup (HARVIS_USER_NAME, Telegram, Token Harbor, OpenRouter)
 #   - Dedicated Kitty desktop window + icon + .desktop launcher (opt-in)
 #   - systemd --user services (bridge, telegram, companion, zero-dep Python LAN relay)
-#   - 24/7 background services opt-in (with loginctl enable-linger)
+#   - 24/7 background services, always enabled (with loginctl enable-linger)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -392,31 +392,18 @@ RestartSec=2
 WantedBy=default.target
 EOF
 
-# 8. Always-on 24/7 background services (opt-in, polite prompt)
-ENABLE_BACKGROUND_SERVICES="n"
-if [ -t 0 ]; then
-  echo ""
-  log "Always-On Background Services"
-  echo "  Would you like HARVIS to run 24/7 in the background (auto-start on boot and"
-  echo "  restart automatically if closed or crashed)?"
-  echo "    - Includes: Bridge daemon, Mobile Companion, LAN Relay (and Telegram bot if configured)"
-  echo "    - If you say 'n', nothing runs in the background — you can enable them later with:"
-  echo "      systemctl --user enable --now harvis-bridge harvis-companion harvis-lan-relay harvis-telegram"
-  read -rp "  Enable 24/7 background services? [y/N]: " ANS_BG
-  case "${ANS_BG:-n}" in
-    y|Y|yes|YES) ENABLE_BACKGROUND_SERVICES="y" ;;
-    *) ENABLE_BACKGROUND_SERVICES="n" ;;
-  esac
+# 8. Background services: always on for this user (auto-start on boot, restart on crash)
+log "Enabling background services..."
+SERVICES="harvis-bridge.service harvis-companion.service harvis-lan-relay.service"
+if [ -n "$(get_env_val TELEGRAM_BOT_TOKEN)" ]; then
+  SERVICES="$SERVICES harvis-telegram.service"
 fi
-
 systemctl --user disable --now harvis-lan-relay.socket 2>/dev/null || true
-systemctl --user daemon-reload
-if [ "$ENABLE_BACKGROUND_SERVICES" = "y" ]; then
-  systemctl --user enable --now harvis-bridge.service harvis-companion.service harvis-lan-relay.service
-  [ -n "$(get_env_val TELEGRAM_BOT_TOKEN)" ] && systemctl --user enable --now harvis-telegram.service
-  loginctl enable-linger "$USER" 2>/dev/null || true
+# Restart as well, so running services pick up new code on a re-install.
+if systemctl --user daemon-reload && systemctl --user enable $SERVICES && systemctl --user restart $SERVICES; then
+  loginctl enable-linger "$USER" 2>/dev/null || warn "Could not enable linger: services start at login, not at boot."
 else
-  log "Skipping auto-start of 24/7 background services (unit files were still created)."
+  warn "Could not start the services. Check: systemctl --user status $SERVICES"
 fi
 if [ "$ENABLE_AUTO_RESPAWN" = "y" ] && [ -x "$INSTALL_BIN/launch-harvis-window.sh" ]; then
   systemctl --user enable --now harvis-window.service

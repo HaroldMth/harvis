@@ -1,257 +1,220 @@
 # HARVIS
 
-A local AI agent for your Linux desktop. Talk to it in a terminal, by voice, or from Telegram. It can run commands, read your screen, click things, browse the web, write code, and report back when the job is done.
+Harvis, your PC with an assistant living in it.
 
-The terminal interface is a rebranded build of [OpenCode](https://github.com/anomalyco/opencode) (MIT), so you get its agent loop and TUI. Model calls go through a small local bridge to the HARVIS provider chain, and HARVIS-only tools (screen, desktop, planner, Telegram) are exposed to the agent over MCP.
+It's an AI agent that runs on your Linux computer. You can talk to it from the terminal, your phone or Telegram, and ask it to do things: run commands, write code, browse the web, look at your screen, click stuff. Then it tells you when it's done.
 
-> **Status:** early, built on an Arch-based Linux setup. Desktop vision and control are Linux-specific (see [Platform notes](#platform-notes)). Live phone remote control uses Wayland portals supported by GNOME and KDE Plasma.
+Built on [OpenCode](https://github.com/anomalyco/opencode) (MIT).
 
-## Features
+> [!NOTE]
+> I build HARVIS on an Arch-based system. It supports KDE Plasma and GNOME.
 
-**Agent**
-- Autonomous tool loop with step and time budgets, repeat-action detection, and a full `trace.jsonl` of every run
-- The agent decides when it's done (`finish` tool) and keeps its own `task.md` checklist that survives context trimming and restarts
-- Provider failover chain with cooldowns, so one dead API doesn't stop a task
-- Persistent sessions and project workspaces, restored between conversations
-- Planner that writes `BUILD`, `IMPLEMENTATION`, `REFACTOR` or `FIX` plans and waits for your approval in Telegram
+## Install
 
-**Interfaces**
-- **Terminal UI (`harvis-tui`):** works locally and over SSH/tmux, no Qt or Chromium, about 40 MB of RAM, with a work sidebar, plain-language tool labels and keyboard shortcuts (see [Terminal UI](#terminal-ui))
-- **Mobile app:** Android companion for chat, files, terminal, desktop controls and remote control (see [Mobile app](#mobile-app))
-- **Bridge daemon:** OpenAI-compatible HTTP server on `127.0.0.1:18790` plus a stdio MCP server, safe to run under systemd
-- **Telegram bot:** chat, run tasks, approve plans, open a live shell
-- **Voice:** faster-whisper speech-to-text, Silero VAD, Edge TTS (Google TTS and espeak-ng as fallbacks)
-- **Heartbeat daemon (optional):** checks your desktop context now and then and may message you on its own
+Everything you need to get set up is in this section.
 
-**Tools** (about 40 built in)
-- Shell and files: `shell_exec`, `file_op`, `list_dir`, `session_manager`
-- Web: `web_search` (SearXNG), `fetch_url`, `browser_fetch` (headless Playwright, opens a visible window for CAPTCHAs), `open_url`
-- Desktop vision and control: `screenshot`, `screenshot_and_analyze`, `analyze_image`, `desktop_look`, `desktop_find`, `desktop_locate_text`, `desktop_click*`, `desktop_type`, `desktop_press_keys`, `desktop_scroll`, `desktop_aim`
-- System: `system_info`, `open_app`, `close_app`, `clipboard`, `notify`, `timer`, `volume_control`, `brightness_control`, `media_control`
-- Integrations: `send_telegram`, `check_emails`, `send_email` (Gmail), `weather`, `play_song`
-- Meta: `spawn_subagent`, `self_improvement_log`
+### 1. System packages
 
-**Subagents**
-- **FRIDAY:** system health and log diagnostics
-- **EDITH:** deeper analysis and maintenance
-- Spawn your own by name. Each runs with an independent context and can consult the others.
-
-## Terminal UI
-
-`harvis-tui` is HARVIS's terminal interface, built from OpenCode with HARVIS patches.
-
-- **Work sidebar** — Overview, a live Attachments browser with search/filter, an Activity browser showing recent tool, shell and MCP runs (expandable to full output), and Connections. Toggle it with `<leader>b` or `alt+b`.
-- **Plain-language tool labels** — tool calls read like "Read 6 files" or "Searching the web", and repeated calls are grouped into one line, with the same wording used in the mobile app.
-- **Keyboard shortcuts** — `<leader>t` toggles tool details, `<leader>o` copies the last tool output, `<leader>e` jumps to the next error, `<leader>b` toggles the sidebar.
-- **Heads-up before long tasks** — HARVIS sends one short sentence before starting a task that needs more than one tool call, then gets straight to work.
-- **Attachment cards and file inspector** — preview markdown, images, diffs, tables, logs, code, audio, video, PDFs, archives and SQLite databases side by side with the chat.
-
-## Mobile app
-
-The Android companion app lets you use HARVIS from your phone on the same network, or through Tailscale from anywhere.
-
-- **Chat** — ordered turns, rich tool cards with grouped calls, plain-language tool labels, follow-along and search replies
-- **Files** — browse files on your computer, view and edit them, and export them
-- **Terminal** — run commands on your PC with multiple shells (Fish, Bash, Zsh and more)
-- **Desktop** — control brightness, volume, media playback and other system controls
-- **Remote control** — screenshot your desktop and control it live (tested on KDE Plasma 6)
-- **Themes** — HARVIS Dark, Claude Dark, OpenCode Classic, OLED Black, High Contrast and Light
-
-Download the APK from the [latest release](https://github.com/HaroldMth/harvis/releases/latest) and install it. Pairing is done with a QR code or link generated by your PC — see [HARVIS Mobile](https://github.com/HaroldMth/harvis-mobile).
-
-## Quickstart
-
-One command (Linux):
-
-```bash
-git clone https://github.com/HaroldMth/harvis.git ~/Harvis && bash ~/Harvis/scripts/install.sh
-```
-
-The phone app is in the [latest release](https://github.com/HaroldMth/harvis/releases/latest).
-
-### Release assets
-
-Each release ships:
-
-- `harvis-tui-linux-x64.tar.gz` — prebuilt terminal UI binary for Linux x64
-- `harvis-mobile-<version>.apk` — Android companion app
-- `harvis-icon.png` — app icon
-- `checksums.txt` — SHA-256 checksums for the tarball and APK
-
-`scripts/install.sh` and `harvis update` download these automatically.
-
-### Manual setup
-
-```bash
-git clone https://github.com/HaroldMth/Harvis.git
-cd Harvis
-python -m venv .venv --system-site-packages   # exposes the distro `gi` module
-source .venv/bin/activate
-pip install -r requirements.txt
-playwright install chromium
-
-cp .env.example .env    # then fill it in
-
-bash tui/build.sh       # builds ~/.harvis/bin/harvis-tui (needs bun)
-```
-
-`bun` (`curl -fsSL https://bun.sh/install | bash`) is only needed to build the terminal UI. The build clones OpenCode at a pinned commit into `~/.harvis/src/opencode`, applies `tui/patches/rebrand-harvis.patch`, and installs the binary.
-
-**System packages** (Arch names):
+Screen reading, desktop control and remote view need these. On Arch:
 
 ```bash
 sudo pacman -S tesseract tesseract-data-eng wl-clipboard python-gobject at-spi2-core \
   xdg-desktop-portal pipewire gst-plugin-pipewire gst-plugins-good
 ```
 
-For phone live streaming, install the portal backend for the desktop you use:
-`xdg-desktop-portal-gnome` for GNOME or `xdg-desktop-portal-kde` for KDE
-Plasma. The HARVIS installer installs Python packages, but does not install or
-switch your desktop environment or its portal backend.
+Then the portal for your desktop: `xdg-desktop-portal-kde` for KDE Plasma, or `xdg-desktop-portal-gnome` for GNOME.
 
-**Voice model** (needed for voice input):
+### 2. HARVIS
 
 ```bash
-curl -L -o audio/silero_vad.onnx \
-  https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx
+git clone https://github.com/HaroldMth/harvis.git ~/Harvis && bash ~/Harvis/scripts/install.sh
 ```
 
-**Puter speech-to-text fallback** (optional):
+The installer asks what HARVIS should call you and sets everything up. Telegram, API keys and the desktop app are optional, so skip what you don't need.
+
+Then just type:
 
 ```bash
-npm install
+harvis
 ```
 
-## Run
+> [!NOTE]
+> The background services (bridge, phone companion, relay, and Telegram if you added a token) are always on for your user. They start on boot and restart if they crash.
+
+> [!NOTE]
+> Only one user account on a PC can run HARVIS at a time, because they'd all use the same ports.
+
+> [!NOTE]
+> You don't need an API key to try the terminal UI or the phone app. They start on a free OpenCode model.
+
+> [!NOTE]
+> The model I recommend is DeepSeek V4.1 Flash. It's been tested to work well with HARVIS.
+
+### 3. Phone app
+
+1. Download the APK from the [latest release](https://github.com/HaroldMth/harvis/releases/latest) and install it (Android 7.0 or newer).
+2. If your PC has a firewall, open the two phone ports:
+   ```bash
+   sudo ufw allow 18801/tcp && sudo ufw allow 18792/tcp
+   ```
+3. Ask HARVIS for a pairing link, or make a code yourself:
+   ```bash
+   cd ~/Harvis && .venv/bin/python -m brain.mobile_companion --pair-code
+   ```
+4. Open the link on your phone, scan the QR code, or use **Paste link** in the app.
+
+Your phone and PC need to be on the same network. Away from home, use [Tailscale](https://tailscale.com).
+
+> [!NOTE]
+> Using a cloned Telegram (Dual apps)? It can't open HARVIS. Use **Paste link** instead.
+
+> [!NOTE]
+> If your PC's address changes, say on a new Wi-Fi, pair again.
+
+### 4. Telegram (optional)
+
+Give the installer your bot token from @BotFather and your user ID. Added them to `.env` later? Run the installer again so the Telegram service starts.
+
+> [!NOTE]
+> The Telegram bot needs its own model provider key. The free OpenCode model only covers the terminal UI and phone app.
+
+### Updating
 
 ```bash
-python main.py                      # terminal UI (starts the bridge if needed)
-python main.py ~/projects/my_app    # terminal UI in a directory
-python main.py --serve              # headless bridge daemon (systemd)
-python -m telegram_bot.bot          # Telegram bot
-python -m brain.heartbeat           # proactive daemon (optional)
-python -m brain.heartbeat --force   # fire a single heartbeat now
+harvis update
 ```
 
-`python main.py` writes `~/.harvis/opencode.json` (provider `harvis` + MCP server `harvis-tools`) and runs `~/.harvis/bin/harvis-tui`. If the binary is missing it prints the build command, or builds it with `--build`.
+### Building from source
 
-For a global hotkey, bind `scripts/trigger.sh` in your desktop's shortcut settings. It signals `/tmp/harvis.sock`.
-
-### Bridge and MCP
-
-`brain/bridge.py` serves an OpenAI-compatible API on `127.0.0.1:18790/v1`: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (JSON and SSE). OpenCode's messages, `tools`, `tool_calls` and `tool_call_id` fields are forwarded unchanged to the provider chain (Directionally Local pool, then Groq 120B, then Groq Qwen, then Gemini), with the same cooldowns as `brain/router.py`.
-
-`brain/mcp_server.py` is a stdio MCP server (`python -m brain.mcp_server`) that gives the agent HARVIS-only tools: screenshots and screen analysis, `desktop_aim`, `desktop_look`, `desktop_click_*`, `desktop_press_keys`, `desktop_type`, `send_telegram`, clipboard, media and volume control, `weather`, `system_info`, `session_manager`, `battery_status` and `harvis_create_plan`. Shell, file read/write, glob and grep come from OpenCode itself.
-
-## Workspace, attachments and the virtual desktop
-
-HARVIS has four chat surfaces that share one attachment contract: the TUI,
-the Telegram bot, the mobile app and the Workspace web UI.
+You only need this if you want to build the terminal UI yourself. It needs [bun](https://bun.sh).
 
 ```bash
-python main.py --workspace          # http://127.0.0.1:18793
+cd ~/Harvis && bash tui/build.sh
 ```
 
-* **Attachment cards** — the model calls the MCP tool
-  `harvis_send_attachment` with `file_path`, `title`, `summary`, `kind`
-  (`auto` by default) and **0-2** buttons `{label, prompt, style, confirm}`.
-  Records live in `~/.harvis/attachments/`. Clicking a button logs
-  `▶ Action: <label>` and feeds its `prompt` back as a new turn.
-* **15 viewer kinds** — markdown, image, html, diff, log, config, table, code,
-  audio, video, diagram, pdf, archive, sqlite and a fallback. Reads are
-  read-only and sandboxed: secret stores (`~/.tokens`, `~/.ssh`, private keys,
-  browser profiles) are denied, archives are never extracted, and SQLite is
-  opened with `mode=ro&immutable=1`.
-* **Isolated virtual desktop** — `brain/virtual_desktop.py` runs an offscreen
-  browser (headless Playwright, or `kwin_wayland --virtual` plus a real Chrome
-  driven over CDP) with a persistent profile at `~/.harvis/chrome-profile`.
-  It never switches KWin virtual desktops or focuses a window on Harold's live
-  screen. Viewers start in **`read_only` (Watch Only)**; **Take Control**
-  (`interactive`) enables input, and switching back is one tap. MCP tools:
-  `vdesk_status`, `vdesk_start`, `vdesk_stop`, `vdesk_set_mode`,
-  `vdesk_open_app`, `vdesk_screenshot`, `vdesk_click`, `vdesk_type`,
-  `vdesk_press_keys`, `vdesk_scroll`, `vdesk_record_clip`.
-* **Search** — `web_search` tries Tavily (`TAVILY_API_KEY`) then Exa
-  (`EXA_API_KEY`) before SearXNG/DuckDuckGo, so routine research avoids
-  Google CAPTCHAs.
+> [!NOTE]
+> The source has the newest features and fixes, so it may be less stable than a release.
 
-Companion endpoints (authenticated like every other `/companion/*` route):
+## HARVIS vs. OpenCode
 
-```
-GET  /companion/attachments
-GET  /companion/attachments/<id>/view
-GET  /companion/attachments/<id>/raw
-POST /companion/attachments/<id>/action   {"index":0,"confirm":false}
-GET  /companion/vdesk/status
-POST /companion/vdesk/mode                {"mode":"read_only|interactive"}
-GET  /companion/vdesk/stream              (MJPEG)
-POST /companion/vdesk/input               {"events":[...]}   (403 in read_only)
-POST /companion/vdesk/open                {"app":"chrome","url":"..."}
-```
+OpenCode is a coding agent. I wanted something that could handle my whole PC, so HARVIS takes OpenCode and goes further.
 
-Live desktop streaming and input use `xdg-desktop-portal` RemoteDesktop and
-ScreenCast with PipeWire/GStreamer. GNOME and KDE Plasma Wayland sessions are
-supported when their portal backend and GStreamer PipeWire plugins are
-installed. The desktop may ask for screen sharing permission on first use or
-after its saved portal permission expires.
-
-## Configuration
-
-Copy `.env.example` to `.env`. Keys can also live in `~/.tokens` (same format), which takes priority over `.env`.
-
-| Variable | Required | Purpose |
+| | OpenCode gives | HARVIS adds |
 |---|---|---|
-| `TELEGRAM_BOT_TOKEN` | For Telegram | Token from @BotFather |
-| `TELEGRAM_ALLOWED_USERS` | For Telegram | Comma-separated user IDs or usernames allowed to use the bot |
-| `HARVIS_USER_NAME` | No | What the assistant calls you (default `User`) |
-| `GROQ`, `GEMINI`, `POLLINATIONS`, `MISTRAL`, `OMNIROUTE`, ... | At least one provider | LLM provider keys (layer being reworked) |
-| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | For Gmail tools | Use a Google App Password |
-| `SEARXNG_URL` | For web search | Defaults to `http://localhost:8080` |
-| `HARVIS_AUTO_APPROVE` | No | `1` auto-approves destructive commands in non-interactive mode |
-| `HARVIS_SHELL_UNRESTRICTED` | No | `1` disables the safety filter in Telegram shell mode |
+| **Focus** | Working in your code | Running your computer, code included |
+| **Agent** | The agent loop, sessions, shell and file tools, model providers | A persona that knows your name and says what it's about to do |
+| **Desktop** | | Screenshots, screen reading, mouse and keyboard, apps, volume, brightness, media |
+| **Phone** | | HARVIS Mobile, paired to your PC |
+| **Messaging** | | Telegram bot, Gmail, voice |
+| **Terminal UI** | The base interface | Work sidebar, plain tool labels, file previews |
+| **Helpers** | Built-in subagents | FRIDAY and EDITH |
+| **Setup** | | One installer and `harvis update` |
 
-Runtime state (sessions, plans, logs, the chat database) lives in `~/.harvis/`, not in the repo. Agent limits (step budget, context sizes, timeouts) are constants in `brain/settings.py`.
+> [!NOTE]
+> The terminal UI and phone app use OpenCode's agent loop. The Telegram bot and background daemon use HARVIS's own Python agent.
+
+> [!NOTE]
+> HARVIS is my own project. It isn't affiliated with or endorsed by the OpenCode team.
+
+## What it can do
+
+- **Get on with the job.** It uses tools one after another, keeps a checklist and stops when it's finished.
+- **Use your shell and files.** Run commands, read and edit files, dig through projects.
+- **Browse.** Search the web, read pages, use a headless browser.
+- **See and control your desktop.** It can look at your screen and use the mouse and keyboard.
+- **Handle the small stuff.** Open apps, change volume or brightness, play music, set timers.
+- **Reach you.** Telegram messages, email and voice.
+- **Plan first.** On Telegram, bigger jobs get a plan that waits for your OK.
+- **Call for backup.** FRIDAY checks your system's health, EDITH digs deeper, and you can spawn your own helpers.
+
+## Terminal UI
+
+- A sidebar showing what it's doing now, which files changed, your model, attachments and activity
+- Tool calls in plain words, like "Read a.py"
+- Previews for images, diffs, PDFs, logs, audio, video and more
+- Works over SSH and tmux
+
+| Keys | What they do |
+|---|---|
+| `<leader>b` or `alt+b` | Show or hide the sidebar |
+| `<leader>t` | Show or hide tool details |
+| `<leader>o` | Copy the last tool output |
+| `<leader>e` | Jump to the next error |
+
+> [!NOTE]
+> The leader key is `ctrl+x` unless you've changed it.
+
+## Phone app
+
+Your PC, from your phone. Works on Android 7.0 and up.
+
+- **Chat** with files, images and your voice, and follow each step as it happens
+- **Files**: browse, edit and export
+- **Terminal**: Fish, Bash, Zsh and whatever else you have
+- **Desktop**: volume, brightness, media and other controls
+- **Remote control**: take screenshots or use your desktop live
+- **Themes**: HARVIS Dark, Claude Dark, OpenCode Classic, OLED Black, High Contrast and Light
+
+The code lives in [harvis-mobile](https://github.com/HaroldMth/harvis-mobile). Setup is under [Install](#3-phone-app).
+
+> [!NOTE]
+> The app won't work unless HARVIS is running on your PC.
 
 ## Telegram commands
 
 | Command | What it does |
 |---|---|
-| `/new`, `/newsession` | Start a new project session |
-| `/sessions`, `/session`, `/s`, `/sessioninfo` | List, switch to, or inspect sessions |
-| `/general`, `/g` | General chat outside a project |
-| `/plan` | Generate a plan and approve it with buttons |
-| `/fast`, `/mode` | Switch or show the engine mode (`normal` or `fast`) |
-| `/shell`, `/sh`, `/exit` | Open or close a persistent shell (every message is a bash command) |
-| `/friday`, `/edith` | Hand a task to a subagent |
-| `/health` | System health check |
-| `/stop`, `/cancel` | Stop the running task |
-| `/reset`, `/help` | Reset the conversation, show help |
+| `/new` | Start a project session |
+| `/sessions`, `/s` | List or switch sessions |
+| `/general`, `/g` | Chat outside a project |
+| `/plan` | Make a plan and approve it |
+| `/fast`, `/mode` | Fast mode, or show the current mode |
+| `/voice`, `/v` | Voice settings |
+| `/shell`, `/exit` | Open or close a shell |
+| `/friday`, `/edith` | Hand a task to a helper |
+| `/health` | Check your system |
+| `/stop` | Stop the current task |
+| `/reset`, `/help` | Reset the chat, or get help |
 
-## Safety model
+## Settings
 
-HARVIS has real shell access on your machine. Treat it that way.
+Everything lives in `.env`. Keys can also go in `~/.tokens`, which wins if both have them.
 
-- Commands matching a destructive keyword list (`rm`, `dd`, `mkfs`, `shutdown`, `reboot`, ...) need confirmation. OpenCode asks in the TUI. In daemon or Telegram mode nobody can answer, so they are **denied** unless `HARVIS_AUTO_APPROVE=1`.
-- That's a keyword filter, not a sandbox. Don't rely on it to stop a confused or hostile model.
-- The Telegram bot fails closed: with `TELEGRAM_ALLOWED_USERS` empty, nobody gets in.
-- Telegram shell mode runs commands as your user. `HARVIS_SHELL_UNRESTRICTED=1` removes its safety filter entirely.
-- Run it under a normal user account, never as root.
+| Variable | For |
+|---|---|
+| `HARVIS_USER_NAME` | What HARVIS calls you |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` | Telegram |
+| `TOKENHARBOR_API_KEY`, `OPENROUTER` | Extra free models |
+| `GROQ`, `GEMINI`, `MISTRAL`, ... | Model providers |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Gmail |
+| `TAVILY_API_KEY`, `EXA_API_KEY`, `SEARXNG_URL` | Web search |
 
-## Writing a plugin
+Your sessions, plans and logs are kept in `~/.harvis/`.
 
-Drop a `.py` file into `tools/plugins/`. It's auto-discovered if it defines `PLUGIN_SCHEMA` and `handler`:
+## Safety
+
+HARVIS has real shell access on your machine, so take that seriously.
+
+- Destructive commands like `rm`, `dd` or `shutdown` ask first. If nobody can answer, they're refused.
+- Only the Telegram users you list can use the bot.
+- Never run it as root.
+
+> [!WARNING]
+> The command check is a keyword filter, not a sandbox. `HARVIS_AUTO_APPROVE=1` and `HARVIS_SHELL_UNRESTRICTED=1` switch protections off.
+
+## Add your own tool
+
+Drop a Python file into `tools/plugins/` with a `PLUGIN_SCHEMA` and a `handler`:
 
 ```python
-# tools/plugins/hello.py
 PLUGIN_SCHEMA = {
     "name": "hello",
     "description": "Greet someone by name.",
     "parameters": {
         "type": "object",
-        "properties": {"name": {"type": "string", "description": "Who to greet"}},
+        "properties": {"name": {"type": "string"}},
         "required": ["name"],
     },
-    "examples": ["say hello to Sam"],
 }
 
 def handler(args) -> dict:
@@ -261,29 +224,30 @@ def handler(args) -> dict:
 ## Project layout
 
 ```
-main.py             entry point: --serve bridge daemon, or the terminal UI
-config.py           env loading and keys
-brain/bridge.py     OpenAI-compatible HTTP bridge for the TUI (port 18790)
-brain/mcp_server.py stdio MCP server with HARVIS-only tools
-tui/                build.sh + rebrand patch for the OpenCode-based binary
-brain/              agent harness, router, providers, planner, heartbeat, state
-tools/              tool registry, shell, files, browser, desktop vision, plugins/
-subagents/          FRIDAY, EDITH, runner (git-worktree isolation)
-telegram_bot/       bot, shell mode, message formatting
-audio/              STT, TTS, VAD, optional wake word
-db/                 SQLite store (the database file lives under ~/.harvis)
-scripts/            hotkey trigger
-tests/              pytest suite
+main.py         entry point
+brain/          agent, model bridge, MCP server, phone companion
+tools/          shell, files, browser, desktop tools, plugins
+subagents/      FRIDAY, EDITH and the runner
+telegram_bot/   Telegram bot
+audio/          speech to text and text to speech
+tui/            terminal UI patches and build script
+scripts/        install and update scripts
+tests/          tests
 ```
 
-## Platform notes
+## Author
 
-- Desktop vision and control target Linux. GNOME support reads monitor layout through Mutter, uses AT-SPI for accessible windows, and uses xdg-desktop-portal for input and phone streaming. Some window focus, cursor feedback, and multi-monitor behavior still depend on compositor-specific utilities and should be checked on the target GNOME session. Without desktop integration, the shell, web, Telegram and file tools still work.
-- The wake word is off by default. Set `WAKEWORD_ENABLED = True` in `main.py` and `pip install openwakeword` to try it.
+Built by [HaroldMth](https://github.com/HaroldMth). It's one of my favourite things I've made.
 
-## Contributing
+## About the AI in this
 
-Issues and PRs are welcome. Keep secrets out of commits (`.env` is gitignored).
+HARVIS was coded with a lot of help from AI models. I don't consider it AI slop, because the features, code and implementations were planned and checked by a real human being (me). The AI helped me build it; deciding what to build, testing it and complaining until it worked was my part.
+
+Models that helped me:
+
+- Gemini 4 (Hydrogen and Helium)
+- Claude Sonnet 5.6
+- DeepSeek V4.1 Flash (builds 1017 and 1214)
 
 ## License
 

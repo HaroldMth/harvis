@@ -79,7 +79,6 @@ def art(a, gap=""):
 COMPONENTS = [
     ("Prebuilt HARVIS TUI (recommended, no bun needed)", "tui_prebuilt", True),
     ("Desktop app using Kitty (standalone installer, no sudo)", "desktop_kitty", False),
-    ("24/7 background services (bridge, companion, relay, telegram)", "services_247", False),
     ("Auto-reopen HARVIS Kitty window on login/close", "window_respawn", False),
     ("Playwright Chromium (browser tool)", "browser", False),
     ("Silero voice model (local VAD)", "voice", False),
@@ -423,19 +422,19 @@ def plan(picked, has_tg_token: bool):
                 False,
             )
         )
-    if "services_247" in picked:
-        units = "harvis-bridge.service harvis-companion.service harvis-lan-relay.service"
-        if has_tg_token:
-            units += " harvis-telegram.service"
-        s.append(
-            (
-                "Enable 24/7 services",
-                "systemctl --user disable --now harvis-lan-relay.socket 2>/dev/null || true; "
-                f"systemctl --user daemon-reload && systemctl --user enable --now {units} "
-                '&& (loginctl enable-linger "$USER" 2>/dev/null || true)',
-                False,
-            )
+    units = "harvis-bridge.service harvis-companion.service harvis-lan-relay.service"
+    if has_tg_token:
+        units += " harvis-telegram.service"
+    s.append(
+        (
+            "Enable background services",
+            "systemctl --user disable --now harvis-lan-relay.socket 2>/dev/null || true; "
+            f"systemctl --user daemon-reload && systemctl --user enable {units} "
+            f"&& systemctl --user restart {units} "
+            '&& (loginctl enable-linger "$USER" 2>/dev/null || true)',
+            False,
         )
+    )
     if "window_respawn" in picked and "desktop_kitty" in picked:
         s.append(
             (
@@ -664,11 +663,6 @@ class Installer(App):
             done.append("\nDone.\n", "#e4e4e7")
             done.append("  • Launch TUI:    harvis\n", "#a1a1aa")
             done.append(f"  • Pair mobile:   {PY} -m brain.mobile_companion --pair-code\n", "#a1a1aa")
-            if "services_247" not in picked:
-                done.append(
-                    "  - Enable 24/7:   systemctl --user enable --now harvis-bridge harvis-companion harvis-lan-relay\n",
-                    "#a1a1aa",
-                )
             done.append("  - Update:        harvis update\n", "#a1a1aa")
             done.append('  - PATH:          export PATH="$HOME/.local/bin:$PATH"\n', "#a1a1aa")
             done.append("  - Firewall:      ufw allow 18801/tcp && ufw allow 18792/tcp\n", "#a1a1aa")
